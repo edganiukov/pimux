@@ -102,12 +102,18 @@ type dashboardModel struct {
 	offset        int // the first list line shown
 	spin          int // the spinners' frame
 
-	raw     *term.State // the terminal's own mode, while the dashboard has it
-	shown   []string    // the lines on screen
-	input   chan any    // keys, pastes and focus reports
-	stop    chan struct{}
+	terminal
+	shown   []string // the lines on screen
 	results chan any
 	working sync.WaitGroup // the running action
+}
+
+// The terminal while pimux draws on it: the dashboard's, or the built-in
+// picker's (picker.go).
+type terminal struct {
+	raw   *term.State // the terminal's own mode, while pimux has it
+	input chan any    // keys, pastes and focus reports
+	stop  chan struct{}
 }
 
 // Actions and queries run in the background on a copy of the app, and
@@ -179,29 +185,36 @@ func runEditor(task string) editResult {
 // modifyOtherKeys mode 1), tmux with extended-keys on sends shift-enter
 // apart from enter.
 func (m *dashboardModel) take() error {
+	if err := m.terminal.take(); err != nil {
+		return err
+	}
+	m.resize()
+	return nil
+}
+
+func (t *terminal) take() error {
 	raw, err := term.MakeRaw(0)
 	if err != nil {
 		return err
 	}
-	m.raw = raw
+	t.raw = raw
 	os.Stdout.WriteString("\x1b[?1049h\x1b[?2004h\x1b[?1004h\x1b[>4;1m\x1b[?25l")
-	m.resize()
-	m.input, m.stop = make(chan any), make(chan struct{})
-	go readInput(m.input, m.stop)
+	t.input, t.stop = make(chan any), make(chan struct{})
+	go readInput(t.input, t.stop)
 	return nil
 }
 
 // Gives the terminal back as it was, once the reader has stopped.
-func (m *dashboardModel) release() {
-	if m.raw == nil {
+func (t *terminal) release() {
+	if t.raw == nil {
 		return
 	}
-	close(m.stop)
-	for range m.input {
+	close(t.stop)
+	for range t.input {
 	}
 	os.Stdout.WriteString("\x1b[>4m\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[?1049l")
-	_ = term.Restore(0, m.raw)
-	m.raw = nil
+	_ = term.Restore(0, t.raw)
+	t.raw = nil
 }
 
 // After a resize or a fresh screen, everything is redrawn.
@@ -213,19 +226,23 @@ func (m *dashboardModel) resize() {
 // The output that brings the screen up to date. Only changed lines are
 // redrawn, in one synchronized update, with the terminal's cursor hidden.
 func (m *dashboardModel) frame() string {
-	lines := m.view()
-	if slices.Equal(lines, m.shown) {
+	return redraw(m.view(), &m.shown)
+}
+
+// The output that changes the screen from the lines shown to these.
+func redraw(lines []string, shown *[]string) string {
+	if slices.Equal(lines, *shown) {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString("\x1b[?2026h\x1b[?25l")
 	for i, line := range lines {
-		if i >= len(m.shown) || line != m.shown[i] {
+		if i >= len(*shown) || line != (*shown)[i] {
 			fmt.Fprintf(&b, "\x1b[%d;1H\x1b[m\x1b[2K%s", i+1, line)
 		}
 	}
 	b.WriteString("\x1b[?2026l")
-	m.shown = lines
+	*shown = lines
 	return b.String()
 }
 

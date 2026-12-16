@@ -86,8 +86,8 @@ with open(partial, "w") as f:
     json.dump(sys.argv[1:], f)
 os.replace(partial, os.path.join(os.environ["TEST_DIR"], "switch.json"))' "$@" ;;
 new-session) [ -n "$FAIL_NEW" ] && exit 1 ;;
-display-menu|display-popup)
-    # No client attaches; record what the menu or popup would show.
+display-popup)
+    # No client attaches; record what the popup would show.
     printf '%s\\037' "$@" > "$TEST_DIR/$1.args"
     exit 0 ;;
 list-panes) [ -n "$FAIL_LIST_PANES" ] && exit 1 ;;
@@ -4292,6 +4292,8 @@ echo y
         self.assertIsNone(self.switched())
         command = popup[-1]
         self.assertIn("dashboards --pick", command)
+        # The same size as the agent list's popup, whichever picker runs in it.
+        self.assertEqual(popup[popup.index("-w"):popup.index("-w") + 4], ["-w", "40%", "-h", "30%"])
         subprocess.run(["sh", "-c", command], cwd=self.repo, env=dict(self.env, PICK="pimux/foo"),
                        check=True, timeout=10)
         self.assertEqual(self.switched(), ["switch-client", "-t", named])
@@ -4320,37 +4322,73 @@ echo y
         self.assertEqual(self.tmux("display-message", "-p", "-t", named, "#{session_name}"), "pimux/foo")
         self.assertEqual(self.switched(), ["switch-client", "-t", named])
 
-    def test_agent_list_is_a_tmux_menu_without_fzf(self):
-        result = self.pimux("--name", "foo", "new", "task#1")
-        self.assertIn("use letters, digits", result.stderr)
+    def without_fzf(self):
+        """A PATH with the stubs but no fzf, even where fzf is installed."""
+        (self.bin / "fzf").unlink()
+        tools = self.root / "tools"
+        tools.mkdir()
+        for tool in ("git", "python3"):
+            (tools / tool).symlink_to(shutil.which(tool))
+        return f"{self.bin}:{tools}"
+
+    def picker_pane(self, path, *args):
+        # tmux sets a pane's PATH itself, whatever -e says.
+        pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-c", str(self.repo),
+                         shutil.which("env"), f"PATH={path}", "TMUX_PANE=%0", str(BINARY), *args)
+        self.tmux("set-option", "-p", "-t", pane, "remain-on-exit", "on")
+        return pane
+
+    def test_pickers_without_fzf_run_built_in_in_the_same_popup(self):
         result = self.pimux("--name", "foo", "new", "task")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait_for_pi()
         pane = self.tmux("list-panes", "-t", "=task", "-F", "#{pane_id}")
+        session = self.tmux("display-message", "-p", "-t", pane, "#{session_id}")
         self.tmux("set-option", "-p", "-t", pane, "@agent_state", "wait")
-        (self.bin / "fzf").unlink()
-        result = self.pimux("init", PATH=str(self.bin))
+        path = self.without_fzf()
+        result = self.pimux("init", PATH=path)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         binding = self.tmux("list-keys", "-T", "prefix", "a")
-        self.assertNotIn("display-popup", binding)
-        self.assertIn("list --menu", binding)
-        self.assertEqual(self.tmux("show-messages").count("fzf not found"), 0)
-        self.tmux("run-shell", "-t", "%0", shlex.split(binding)[-1])
-        menu = self.recorded("display-menu")
-        self.assertIsNotNone(menu)
-        at = next((i for i, arg in enumerate(menu) if "task" in arg), None)
-        self.assertIsNotNone(at, menu)
-        self.assertEqual(menu[at], "◆ blocked  task  @foo")
-        # Choosing the item does what Enter does in the fzf list, through
-        # the menu's and run-shell's own format expansion.
-        (self.root / "switch.json").unlink(missing_ok=True)
-        command = self.tmux("display-message", "-p", "-t", "%0", menu[at + 2])
-        self.assertTrue(command.startswith("run-shell -b "), command)
-        script = self.root / "menu-item.conf"
-        script.write_text(command + "\n")
-        self.tmux("source-file", str(script))
-        session = self.tmux("display-message", "-p", "-t", pane, "#{session_id}")
-        self.wait_until(lambda: self.switched() == ["switch-client", "-t", session], "the menu item did not jump")
+        self.assertIn('display-popup -E -d "#{pane_current_path}" -h "30%" -w "40%" ', binding)
+        self.assertTrue(binding.endswith("/pimux' list\""), binding)
+        # The agent list: every agent with its owner tag; typing filters, Enter jumps.
+        picker = self.picker_pane(path, "list")
+        self.wait_until(lambda: "@foo" in self.screen(picker), self.screen(picker))
+        screen = self.screen(picker)
+        self.assertTrue(screen.startswith("pimux >"), screen)
+        self.assertRegex(screen, r"1/1\n─+\n▌ ◆ task @foo +0\.0   repo with 'qu… blocked\n")
+        self.assertTrue(screen.endswith("\n  enter jump/resume | ctrl-o shell | esc close"), screen)
+        self.keys(picker, "zz")
+        self.wait_until(lambda: "0/1" in self.screen(picker), "the filter did not apply")
+        self.keys(picker, "BSpace", "BSpace", "TAS")
+        self.wait_until(lambda: "pimux > TAS" in self.screen(picker) and "1/1" in self.screen(picker),
+                        "the filter is not case-insensitive")
+        self.keys(picker, "Enter")
+        self.wait_until(lambda: self.switched() == ["switch-client", "-t", session], "enter did not jump")
+        self.wait_until(lambda: self.tmux("display-message", "-p", "-t", picker, "#{pane_dead}") == "1",
+                        "the list did not close")
+        # Esc closes it without acting.
+        (self.root / "switch.json").unlink()
+        picker = self.picker_pane(path, "list")
+        self.wait_until(lambda: "task" in self.screen(picker), "the list did not show")
+        self.keys(picker, "Escape")
+        self.wait_until(lambda: self.tmux("display-message", "-p", "-t", picker, "#{pane_dead_status}") == "0",
+                        "esc did not close the list")
+        self.assertIsNone(self.switched())
+        # Ctrl-O opens a shell in the agent's session.
+        windows = self.tmux("list-windows", "-t", session, "-F", "#{window_id}").split()
+        picker = self.picker_pane(path, "list")
+        self.wait_until(lambda: "task" in self.screen(picker), "the list did not show")
+        self.keys(picker, "C-o")
+        self.wait_until(lambda: self.switched() == ["switch-client", "-t", session], "ctrl-o did not switch")
+        self.assertEqual(len(self.tmux("list-windows", "-t", session, "-F", "#{window_id}").split()), len(windows) + 1)
+        # The dashboard picker.
+        named = self.open_named("foo")
+        picker = self.picker_pane(path, "dashboards", "--pick")
+        self.wait_until(lambda: "pimux/foo" in self.screen(picker), "the dashboards did not show")
+        self.assertIn("▌ pimux                1 blocked · not running\n  pimux/foo            1 blocked\n", self.screen(picker))
+        self.keys(picker, "C-j", "Enter")
+        self.wait_until(lambda: self.switched() == ["switch-client", "-t", named], "enter did not open the dashboard")
 
     def test_resume_restores_the_owner(self):
         result = self.pimux("--name", "foo", "new", "task")

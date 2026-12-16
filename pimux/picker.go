@@ -1,0 +1,251 @@
+package pimux
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/signal"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+	"golang.org/x/term"
+)
+
+// A small fzf stand-in for when fzf is not installed: the agent list and the
+// dashboard picker run it full-screen in the same popup fzf would get. It
+// draws like fzf --reverse: the prompt and filter on top, then the rows with
+// their colours, the current one highlighted, and a footer at the bottom.
+// Typing filters by case-insensitive substring, as the dashboard's search.
+
+type pickItem struct {
+	id, text string // text may hold SGR colours
+	plain    string // text without them, lower-cased, for the filter
+}
+
+var sgrSequence = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
+func newPickItem(id, text string) pickItem {
+	return pickItem{id: id, text: text, plain: strings.ToLower(sgrSequence.ReplaceAllString(text, ""))}
+}
+
+type picker struct {
+	prompt, footer string
+	items          []pickItem
+	expect         []string // keys that also pick, as fzf's --expect
+	filter         string
+	cursor         int // in the matches
+	offset         int // the first match shown
+	width, height  int
+}
+
+// What ended the picker: enter or an expected key, and the current item's
+// ID, if any. A cancelled picker has no key.
+type pickResult struct{ key, id string }
+
+func (p *picker) matches() []pickItem {
+	query := strings.ToLower(p.filter)
+	var found []pickItem
+	for _, item := range p.items {
+		if strings.Contains(item.plain, query) {
+			found = append(found, item)
+		}
+	}
+	return found
+}
+
+// Replaces the items after a refresh, keeping the current one where it can.
+func (p *picker) setItems(items []pickItem) {
+	current := ""
+	if found := p.matches(); p.cursor < len(found) {
+		current = found[p.cursor].id
+	}
+	p.items = items
+	found := p.matches()
+	if at := slices.IndexFunc(found, func(item pickItem) bool { return item.id == current }); at >= 0 {
+		p.cursor = at
+	}
+	p.cursor = max(min(p.cursor, len(found)-1), 0)
+}
+
+// Applies a key, and says whether picking is over.
+func (p *picker) update(k key) (pickResult, bool) {
+	found := p.matches()
+	id := ""
+	if p.cursor < len(found) {
+		id = found[p.cursor].id
+	}
+	switch {
+	case k.name == "esc" || k.name == "ctrl+c":
+		return pickResult{}, true
+	case k.name == "enter":
+		// As in fzf, nothing matching is nothing to pick.
+		return pickResult{"enter", id}, id != ""
+	case slices.Contains(p.expect, strings.Replace(k.name, "+", "-", 1)):
+		return pickResult{strings.Replace(k.name, "+", "-", 1), id}, true
+	case k.name == "up" || k.name == "ctrl+k":
+		p.cursor = max(p.cursor-1, 0)
+	case k.name == "down" || k.name == "ctrl+j":
+		p.cursor = max(min(p.cursor+1, len(found)-1), 0)
+	case k.name == "backspace" || k.name == "ctrl+h":
+		if r := []rune(p.filter); len(r) > 0 {
+			p.setFilter(string(r[:len(r)-1]))
+		}
+	case k.name == "ctrl+u":
+		p.setFilter("")
+	case k.text != "":
+		// A paste is one line of filter.
+		p.setFilter(p.filter + strings.Join(strings.Fields(k.text), " "))
+	}
+	return pickResult{}, false
+}
+
+func (p *picker) setFilter(filter string) {
+	p.filter, p.cursor, p.offset = filter, 0, 0
+}
+
+// The highlighted row's background, and its pointer, as in fzf's default colours.
+const pickBackground = "48;5;236"
+
+var pickPointer = style("1;38;5;161;" + pickBackground)
+
+// The screen's lines, exactly its height, none wider than it.
+func (p *picker) view() []string {
+	if p.width <= 0 || p.height <= 0 {
+		return nil
+	}
+	found := p.matches()
+	count := dimStyle.render(fmt.Sprintf("%d/%d", len(found), len(p.items)))
+	room := p.width - textWidth(p.prompt) - 1
+	prompt := boldStyle.render(p.prompt) + lastPart(p.filter, max(room-textWidth(count)-1, 1)) + cursorStyle.render(" ")
+	if gap := p.width - textWidth(prompt) - textWidth(count); gap > 0 {
+		prompt += strings.Repeat(" ", gap) + count
+	}
+	lines := []string{prompt}
+	// fzf's separator and footer, each under a rule, only where they
+	// leave room for rows.
+	var bottom []string
+	if p.height >= 5 {
+		lines = append(lines, ruleStyle.render(strings.Repeat("─", p.width)))
+	}
+	if p.footer != "" && p.height >= 4 {
+		bottom = []string{ruleStyle.render(strings.Repeat("─", p.width)), "  " + dimStyle.render(p.footer)}
+	}
+	top := len(lines)
+	rows := max(p.height-top-len(bottom), 0)
+	p.offset = min(p.offset, p.cursor)
+	p.offset = max(p.offset, p.cursor-rows+1, 0)
+	for i := p.offset; i < len(found) && len(lines) < top+rows; i++ {
+		text := found[i].text
+		if i != p.cursor {
+			lines = append(lines, "  "+text)
+			continue
+		}
+		// Resets inside the row's colours keep its background.
+		text = strings.NewReplacer("\x1b[0m", "\x1b[0;"+pickBackground+"m", "\x1b[m", "\x1b[0;"+pickBackground+"m").Replace(text)
+		line := pickPointer.render("▌") + "\x1b[" + pickBackground + "m " + clip(text, p.width-2)
+		lines = append(lines, pad(line, p.width)+"\x1b[m")
+	}
+	for len(lines) < top+rows {
+		lines = append(lines, "")
+	}
+	lines = append(lines, bottom...)
+	lines = lines[:min(len(lines), p.height)]
+	for i := range lines {
+		lines[i] = clip(lines[i], p.width)
+	}
+	return lines
+}
+
+// Runs the picker on the terminal until it picks or is cancelled. A refresh,
+// if any, replaces the items every second, in the background.
+func runPicker(ctx context.Context, p *picker, refresh func() ([]pickItem, error)) (pickResult, error) {
+	var t terminal
+	if err := t.take(); err != nil {
+		return pickResult{}, err
+	}
+	defer t.release()
+	resized := make(chan os.Signal, 1)
+	signal.Notify(resized, syscall.SIGWINCH)
+	defer signal.Stop(resized)
+	var shown []string
+	size := func() {
+		p.width, p.height, _ = term.GetSize(1)
+		shown = nil
+		os.Stdout.WriteString("\x1b[2J")
+	}
+	size()
+	var tick <-chan time.Time
+	if refresh != nil {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		tick = ticker.C
+	}
+	type refreshResult struct {
+		items []pickItem
+		err   error
+	}
+	refreshed := make(chan refreshResult, 1)
+	loading := false
+	for {
+		os.Stdout.WriteString(redraw(p.view(), &shown))
+		select {
+		case <-ctx.Done():
+			return pickResult{}, ctx.Err()
+		case <-resized:
+			size()
+		case event, ok := <-t.input:
+			if !ok {
+				return pickResult{}, nil // the terminal is gone
+			}
+			if k, isKey := event.(key); isKey {
+				if result, done := p.update(k); done {
+					return result, nil
+				}
+			}
+		case <-tick:
+			if !loading {
+				loading = true
+				go func() {
+					items, err := refresh()
+					refreshed <- refreshResult{items, err}
+				}()
+			}
+		case result := <-refreshed:
+			loading = false
+			// A failed refresh keeps what the picker shows.
+			if result.err == nil {
+				p.setItems(result.items)
+			}
+		}
+	}
+}
+
+// Shows a message until Enter, Esc or Ctrl-C, as pause does with fzf.
+func waitForKey(footer string) error {
+	fmt.Fprint(os.Stdout, "\r\n"+dimStyle.render(footer))
+	raw, err := term.MakeRaw(0)
+	if err != nil {
+		return err
+	}
+	defer term.Restore(0, raw)
+	buf := make([]byte, 64)
+	for {
+		n, err := unix.Read(0, buf)
+		if err == unix.EINTR {
+			continue
+		}
+		if n <= 0 || err != nil {
+			return nil
+		}
+		events, _ := parseInput(buf[:n], true)
+		for _, event := range events {
+			if k, ok := event.(key); ok && (k.name == "enter" || k.name == "esc" || k.name == "ctrl+c" || k.name == "q") {
+				return nil
+			}
+		}
+	}
+}

@@ -63,9 +63,12 @@ worktrees, and directories outside Git), `Ctrl-D` removes only that Pi session
 from pimux (stopping only its own Pi pane if running) and keeps all files,
 worktrees, branches, sibling panes, and user locks.
 
-For a compact picker, use **tmux prefix + a** or `pimux --fzf` (requires fzf 0.74+ and `tput`).
-It lists every agent, whichever dashboard owns it. Without fzf, prefix + a
-shows the agents in a tmux menu instead.
+For a compact picker, use **tmux prefix + a** or `pimux --fzf`. It lists every
+agent, whichever dashboard owns it, in a popup 40% wide and 30% high (set
+`@pimux-width` and `@pimux-height` to change it). It uses fzf 0.74+ and `tput`
+when installed; otherwise a built-in picker opens in the same popup. Type to
+filter, `up`/`down` to move, `Enter` to jump or resume, `Ctrl-O` for a shell.
+Creating, stopping and removing from the list need fzf; use the dashboard instead.
 
 ## Named dashboards
 
@@ -80,8 +83,9 @@ prefix + a.
 **prefix + <-** leaves any dashboard. From a session with an owner it opens
 that dashboard, starting it if needed. From any other pane it toggles the plain
 dashboard, or, while a named dashboard is running, offers a picker of the
-running dashboards (fzf in a popup, else a tmux menu). `pimux dashboards` opens
-the same picker. Pi’s **<-** returns to the owner dashboard, else the plain one,
+running dashboards, in a popup the same size as prefix + a's (fzf, or the
+built-in picker without it). `pimux dashboards` opens the same picker, or runs
+it in the terminal outside tmux. Pi’s **<-** returns to the owner dashboard, else the plain one,
 if running.
 
 ## Setup and updates

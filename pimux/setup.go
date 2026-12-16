@@ -3,7 +3,6 @@ package pimux
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 )
@@ -123,17 +122,13 @@ func (a *app) configureTmux() error {
 		return err
 	}
 	// The dashboard needs no fzf. run-shell has no TMUX_PANE, so set it,
-	// and the client, for a popup or menu and for switching.
+	// and the client, for the dashboard picker's popup and for switching.
 	caller := "TMUX_PANE='#{pane_id}' PIMUX_CLIENT='#{client_name}' "
 	if err := a.bind("@pimux-native-key", "Left", "run-shell", "-b",
 		caller+formatEscape(shellQuote(a.exe))+" toggle"); err != nil {
 		return err
 	}
-	// Without fzf the agent list is a tmux menu.
-	if _, err := exec.LookPath("fzf"); err != nil {
-		return a.bind("@pimux-key", "a", "run-shell", "-b", caller+formatEscape(shellQuote(a.exe))+" list --menu")
-	}
-	return a.bind("@pimux-key", "a", "display-popup", "-E",
-		"-w", a.option("@pimux-width", "50%"), "-h", a.option("@pimux-height", "30%"),
-		"-d", "#{pane_current_path}", shellQuote(a.exe)+" list")
+	// The list runs fzf, or without it the built-in picker, in the same popup.
+	args := append([]string{"display-popup", "-E"}, a.popupSize()...)
+	return a.bind("@pimux-key", "a", append(args, "-d", "#{pane_current_path}", shellQuote(a.exe)+" list")...)
 }

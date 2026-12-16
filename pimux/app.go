@@ -32,7 +32,7 @@ type app struct {
 	// unnamed dashboard, which lists every session.
 	name string
 	// The tmux client a key binding ran for (PIMUX_CLIENT), so that a
-	// background command moves and shows menus on that client.
+	// background command moves and shows popups on that client.
 	client string
 }
 
@@ -76,10 +76,6 @@ func (a *app) dispatch(args []string) (outcome, error) {
 		}
 		if len(args) == 2 && args[1] == "--scope" {
 			return closePopup, a.toggleScope()
-		}
-		if len(args) == 2 && args[1] == "--menu" {
-			// Internal: prefix + a without fzf, as a tmux menu.
-			return closePopup, a.agentMenu()
 		}
 	case "dashboards":
 		if len(args) == 1 {
@@ -2067,6 +2063,9 @@ func (a *app) toggleScope() error {
 }
 
 func (a *app) pick() (string, error) {
+	if _, err := exec.LookPath("fzf"); err != nil {
+		return a.pickBuiltin()
+	}
 	dir, err := os.MkdirTemp("", "pimux-list.*")
 	if err != nil {
 		return "", err
@@ -2109,11 +2108,48 @@ func (a *app) pick() (string, error) {
 	return strings.TrimRight(string(out), "\r\n"), err
 }
 
+// Without fzf, the built-in picker lists every agent. Its answer reads as
+// fzf's would: the key (none for Enter), then a row with the target.
+// New, stop and remove ask for a name or confirmation through fzf, so only
+// Enter (jump or resume) and Ctrl-O (shell) are offered.
+func (a *app) pickBuiltin() (string, error) {
+	items := func() ([]pickItem, error) {
+		child := *a
+		rows, err := child.agentRows("")
+		var items []pickItem
+		for _, r := range rows {
+			items = append(items, newPickItem(r.ID, r.Display))
+		}
+		return items, err
+	}
+	list, err := items()
+	if err != nil {
+		return "", err
+	}
+	p := &picker{prompt: "pimux > ", footer: "enter jump/resume | ctrl-o shell | esc close",
+		items: list, expect: []string{"ctrl-o"}}
+	result, err := runPicker(a.ctx, p, items)
+	if err != nil {
+		return "", err
+	}
+	if result.key == "" {
+		return "", Err
+	}
+	key := ""
+	if result.key != "enter" {
+		key = result.key
+	}
+	return key + "\n0" + sep + result.id + sep, nil
+}
+
 func (a *app) clear() { fmt.Fprint(a.out, "\x1b[H\x1b[2J") }
 
 func (a *app) pause(message, footer string) error {
 	a.clear()
 	fmt.Fprint(a.out, message)
+	if _, err := exec.LookPath("fzf"); err != nil {
+		return waitForKey(footer)
+	}
 	cmd := a.command("fzf", "--disabled", "--no-input", "--reverse", "--info=hidden", "--no-separator",
 		"--height=2", "--footer="+footer, "--bind=enter:abort")
 	err := cmd.Run()

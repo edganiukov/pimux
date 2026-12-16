@@ -1,20 +1,16 @@
 package pimux
 
 import (
-	"cmp"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 )
 
 // Named dashboards (pimux --name foo) each list the sessions they created.
-// This file holds what moves between them: prefix + Left, the dashboard
-// picker (pimux dashboards), and the agent list as a tmux menu, for when
-// fzf is not installed.
+// This file holds what moves between them: prefix + Left and the dashboard
+// picker (pimux dashboards).
 
 // A dashboard the picker offers: the unnamed one always, named ones while
 // they run, with how many of their agents are blocked and working.
@@ -100,8 +96,8 @@ func (a *app) toggle() error {
 	return a.showEntries(entries)
 }
 
-// pimux dashboards: the picker, in a popup or menu on the client, or in the
-// terminal outside tmux.
+// pimux dashboards: the picker, in a popup on the client, or in the terminal
+// outside tmux.
 func (a *app) showDashboards() error {
 	entries, err := a.dashboardEntries()
 	if err != nil {
@@ -114,36 +110,21 @@ func (a *app) showDashboards() error {
 }
 
 func (a *app) showEntries(entries []dashboardEntry) error {
-	_, fzfErr := exec.LookPath("fzf")
 	if os.Getenv("TMUX") == "" {
-		if fzfErr != nil {
-			return errors.New("pimux dashboards: outside tmux, fzf is required")
-		}
 		return a.pickFrom(entries)
 	}
 	if a.client == "" {
 		a.client, _ = a.output("tmux", "display-message", "-p", "#{client_name}")
 	}
-	// The popup's command runs as it is; the env tells it the caller.
+	// The popup's command runs as it is; the env tells it the caller. fzf
+	// or the built-in picker runs in it, at the same size.
 	env := "TMUX_PANE=" + shellQuote(os.Getenv("TMUX_PANE")) + " PIMUX_CLIENT=" + shellQuote(a.client) + " "
-	if fzfErr == nil {
-		return a.run("tmux", a.clientArgs("display-popup", "-E", "-T", " pimux dashboards ",
-			"-w", a.option("@pimux-width", "50%"), "-h", a.option("@pimux-height", "30%"),
-			env+shellQuote(a.exe)+" dashboards --pick")...)
-	}
-	var items []menuItem
-	for _, e := range entries {
-		command := shellQuote(a.exe)
-		if e.name != "" {
-			command += " --name " + shellQuote(e.name)
-		}
-		items = append(items, menuItem{e.label(), env + command})
-	}
-	return a.menu("pimux dashboards", items)
+	args := append([]string{"-E", "-T", " pimux dashboards "}, a.popupSize()...)
+	return a.run("tmux", a.clientArgs("display-popup", append(args, env+shellQuote(a.exe)+" dashboards --pick")...)...)
 }
 
-// The fzf picker in the popup: each line is rank, session and label, as in
-// the agent list, so that it reads the same.
+// The picker in the popup: fzf, else the built-in one. For fzf each line is
+// rank, session and label, as in the agent list, so that it reads the same.
 func (a *app) pickDashboard() error {
 	entries, err := a.dashboardEntries()
 	if err != nil {
@@ -153,6 +134,17 @@ func (a *app) pickDashboard() error {
 }
 
 func (a *app) pickFrom(entries []dashboardEntry) error {
+	if _, err := exec.LookPath("fzf"); err != nil {
+		var items []pickItem
+		for _, e := range entries {
+			items = append(items, newPickItem(e.session(), e.label()))
+		}
+		result, err := runPicker(a.ctx, &picker{prompt: "dashboard > ", footer: "enter open | esc close", items: items}, nil)
+		if err != nil || result.key == "" {
+			return err
+		}
+		return a.openPicked(result.id)
+	}
 	var lines strings.Builder
 	for i, e := range entries {
 		fmt.Fprintf(&lines, "%d%s%s%s%s\n", i, sep, e.session(), sep, e.label())
@@ -173,82 +165,24 @@ func (a *app) pickFrom(entries []dashboardEntry) error {
 	if len(fields) < 3 {
 		return nil
 	}
-	name, ok := dashboardName(fields[1])
+	return a.openPicked(fields[1])
+}
+
+// Opens the dashboard a picker chose, by its session name.
+func (a *app) openPicked(session string) error {
+	name, ok := dashboardName(session)
 	if !ok {
-		return fmt.Errorf("not a dashboard: %s", fields[1])
+		return fmt.Errorf("not a dashboard: %s", session)
 	}
 	a.name = name
 	return a.openDashboard()
 }
 
-// prefix + a without fzf: every agent, whichever dashboard owns it, in a
-// tmux menu. Choosing one does what Enter does in the fzf list.
-func (a *app) agentMenu() error {
-	rows, err := a.agentRows("")
-	if err != nil {
-		return err
-	}
-	if len(rows) == 0 {
-		return a.run("tmux", a.clientArgs("display-message", "pimux: no agents")...)
-	}
-	var items []menuItem
-	for _, r := range rows {
-		action := "resume"
-		if strings.HasPrefix(r.ID, "%") || strings.HasPrefix(r.ID, "$") {
-			action = "jump"
-		}
-		items = append(items, menuItem{r.menuLabel(), "PIMUX_CLIENT=" + shellQuote(a.client) + " " +
-			shellQuote(a.exe) + " action " + action + " " + shellQuote(r.ID)})
-	}
-	return a.menu("pimux", items)
-}
-
-// A menu row: the state's icon and label, the name and its owner, plainly,
-// since tmux draws the menu.
-func (r row) menuLabel() string {
-	_, _, label := stateDisplay(r.State)
-	label = cmp.Or(r.Status, label)
-	icon := map[agentState]string{wait: "◆", busy: "◌", done: "✤", "stopped": "○"}[r.State]
-	text := fmt.Sprintf("%s %-8s %s", cmp.Or(icon, "▢"), label, truncate(r.Name, 32))
-	if r.Owner != "" {
-		text += "  @" + r.Owner
-	}
-	return text
-}
-
-type menuItem struct{ name, shell string }
-
-// tmux display-menu expands formats in item names and commands, and
-// run-shell expands its command again, so each layer escapes # for its own.
-// Commands are parsed by tmux itself, so their shell text is quoted for it.
-func menuArgs(title string, items []menuItem) []string {
-	args := []string{"-T", "#[align=centre]" + formatEscape(title), "-x", "C", "-y", "C"}
-	keys := "123456789abcdefghijklmnopqrstuvwxyz"
-	for i, item := range items {
-		key := ""
-		if i < len(keys) {
-			key = keys[i : i+1]
-		}
-		args = append(args, formatEscape(item.name), key,
-			formatEscape("run-shell -b "+tmuxQuote(formatEscape(item.shell))))
-	}
-	return args
-}
-
-func (a *app) menu(title string, items []menuItem) error {
-	// tmux shows no menu at all if it is taller than the client.
-	text, _ := a.output("tmux", a.clientArgs("display-message", "-p", "#{client_height}")...)
-	if height, err := strconv.Atoi(text); err == nil && height > 2 && len(items) > height-2 {
-		items = items[:height-2]
-	}
-	return a.run("tmux", a.clientArgs("display-menu", menuArgs(title, items)...)...)
-}
-
 // Text a tmux format shows as it is.
 func formatEscape(s string) string { return strings.ReplaceAll(s, "#", "##") }
 
-// A double-quoted tmux command argument: tmux would otherwise expand $
-// variables and ~, and end it at a quote.
-func tmuxQuote(s string) string {
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`).Replace(s) + `"`
+// Both popups, the agent list and the dashboard picker, have one size,
+// whether fzf or the built-in picker runs in them.
+func (a *app) popupSize() []string {
+	return []string{"-w", a.option("@pimux-width", "40%"), "-h", a.option("@pimux-height", "30%")}
 }

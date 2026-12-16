@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -104,9 +103,6 @@ func TestOwnedRows(t *testing.T) {
 	if !matches(mine, "@foo") || matches(other, "@foo") {
 		t.Fatal("search ignores the owner")
 	}
-	if got := mine.menuLabel(); got != "◌ working  mine  @foo" {
-		t.Fatalf("menu label = %q", got)
-	}
 }
 
 func TestDashboardNames(t *testing.T) {
@@ -133,15 +129,9 @@ func TestDashboardNames(t *testing.T) {
 	}
 }
 
-func TestMenuEscaping(t *testing.T) {
-	args := menuArgs("a#b", []menuItem{{"x #1", "TMUX_PANE='%1' '/a#b/pi\"m$ux' action jump '$1'"}})
-	want := []string{"-T", "#[align=centre]a##b", "-x", "C", "-y", "C", "x ##1", "1",
-		`run-shell -b "TMUX_PANE='%1' '/a####b/pi\"m\$ux' action jump '\$1'"`}
-	if !reflect.DeepEqual(args, want) {
-		t.Fatalf("menu args = %q", args)
-	}
-	if tmuxQuote(`a\b`) != `"a\\b"` {
-		t.Fatal(tmuxQuote(`a\b`))
+func TestFormatEscape(t *testing.T) {
+	if got := formatEscape("/a#b/#{x}"); got != "/a##b/##{x}" {
+		t.Fatal(got)
 	}
 }
 
