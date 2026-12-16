@@ -69,7 +69,7 @@ shows the agents in a tmux menu instead.
 
 ## Named dashboards
 
-`pimux --name foo` opens a separate dashboard in tmux session `pimux@foo`.
+`pimux --name foo` opens a separate dashboard in tmux session `pimux/foo`.
 Sessions created from it (Enter, `Ctrl-N`, or `pimux --name foo new fix-auth`)
 belong to it, and it lists only those. The owner is kept in tmux and in
 `sessions.json`, so it survives stopping, resuming and tmux restarts.

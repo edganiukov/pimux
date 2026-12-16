@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 )
 
@@ -79,6 +80,11 @@ func (a *app) interpolate(name, replacement string, options ...string) error {
 	return a.run("tmux", append(args, "set-option", "-g", fragment, replacement)...)
 }
 
+// Older builds bound keys without a note. Their commands end by running
+// pimux, or pimux list, by its quoted absolute path; a hand-written binding
+// usually runs a bare pimux or passes other arguments, and is left alone.
+var legacyBinding = regexp.MustCompile(`'[^']*/pimux'( list)?"$`)
+
 // Respect a user's existing binding on a default key. An explicit @pimux
 // key opts in to replacing it, as does tmux's stock Left binding.
 func (a *app) bind(option, key string, args ...string) error {
@@ -87,7 +93,7 @@ func (a *app) bind(option, key string, args ...string) error {
 	} else if current, err := a.output("tmux", "list-keys", "-T", "prefix", key); err == nil &&
 		!strings.HasSuffix(current, " Left select-pane -L") {
 		note, _ := a.output("tmux", "list-keys", "-N", "-T", "prefix", key)
-		if !strings.HasSuffix(note, " pimux") {
+		if !strings.HasSuffix(note, " pimux") && !legacyBinding.MatchString(current) {
 			return nil
 		}
 	}

@@ -115,9 +115,9 @@ func TestDashboardNames(t *testing.T) {
 		ok            bool
 	}{
 		{"pimux", "", true},
-		{"pimux@foo", "foo", true},
-		{"pimux@", "", false},
-		{"pimux@a b", "", false},
+		{"pimux/foo", "foo", true},
+		{"pimux/", "", false},
+		{"pimux/a b", "", false},
 		{"pimuxfoo", "", false},
 		{"task", "", false},
 	} {
@@ -125,7 +125,7 @@ func TestDashboardNames(t *testing.T) {
 			t.Errorf("dashboardName(%q) = %q, %v", tc.session, name, ok)
 		}
 	}
-	if dashboardSessionName("") != "pimux" || dashboardSessionName("foo") != "pimux@foo" {
+	if dashboardSessionName("") != "pimux" || dashboardSessionName("foo") != "pimux/foo" {
 		t.Fatal("dashboard session names")
 	}
 	if nativeOption("") != "@pimux_native_pane" || nativeOption("foo") != "@pimux_native_pane_foo" {

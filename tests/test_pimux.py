@@ -1055,6 +1055,22 @@ Path(os.environ["TEST_DIR"], "hook-context.json").write_text(json.dumps({"cwd": 
             status = self.tmux("display-message", "-p", f"#{{E:{option}}}")
             self.assertTrue(status.startswith("#[fg=#FABD2F]◌#[default] 0:pi"), status)
 
+    def test_init_upgrades_note_less_bindings_from_older_builds(self):
+        # Older builds bound these without a note; a bare pimux is the user's own.
+        old = f"'{BINARY}'"
+        self.tmux("bind-key", "Left", "run-shell", "-b", f"TMUX_PANE='#{{pane_id}}' {old}")
+        self.tmux("bind-key", "a", "display-popup", "-E", f"{old} list")
+        self.tmux("bind-key", "b", "run-shell", "pimux")
+        result = self.pimux("init")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(" toggle", self.tmux("list-keys", "-T", "prefix", "Left"))
+        self.assertIn("pimux", self.tmux("list-keys", "-N", "-T", "prefix", "a"))
+        self.tmux("unbind-key", "Left")
+        self.tmux("bind-key", "Left", "run-shell", "pimux")
+        result = self.pimux("init")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("toggle", self.tmux("list-keys", "-T", "prefix", "Left"))
+
     def test_setup_fast_path_and_binary_change_preserve_user_formats(self):
         binary = self.root / "standalone"
         shutil.copy2(BINARY, binary)
@@ -4204,8 +4220,8 @@ echo y
         result = self.pimux("--name", name, **env)
         self.assertEqual(result.returncode, 0, result.stderr)
         dashboard = self.tmux("show-option", "-gqv", "@pimux_native_pane_" + name)
-        self.assertEqual(self.tmux("display-message", "-p", "-t", dashboard, "#{session_name}"), "pimux@" + name)
-        self.wait_until(lambda: f"Pi v1.2.3 · pimux@{name}" in self.screen(dashboard), "named dashboard did not start")
+        self.assertEqual(self.tmux("display-message", "-p", "-t", dashboard, "#{session_name}"), "pimux/" + name)
+        self.wait_until(lambda: f"Pi v1.2.3 · pimux/{name}" in self.screen(dashboard), "named dashboard did not start")
         self.assertEqual(self.switched(), ["switch-client", "-t", dashboard])
         (self.root / "switch.json").unlink()
         return dashboard
@@ -4276,18 +4292,18 @@ echo y
         self.assertIsNone(self.switched())
         command = popup[-1]
         self.assertIn("dashboards --pick", command)
-        subprocess.run(["sh", "-c", command], cwd=self.repo, env=dict(self.env, PICK="pimux@foo"),
+        subprocess.run(["sh", "-c", command], cwd=self.repo, env=dict(self.env, PICK="pimux/foo"),
                        check=True, timeout=10)
         self.assertEqual(self.switched(), ["switch-client", "-t", named])
         rows = (self.root / "rows").read_text().splitlines()
-        self.assertEqual([row.split(SEP)[1] for row in rows], ["pimux", "pimux@foo"])
+        self.assertEqual([row.split(SEP)[1] for row in rows], ["pimux", "pimux/foo"])
         self.assertIn("not running", rows[0])
         # Ownerless Pi on Pi's ← falls back to the unnamed dashboard, never creating it.
         (self.root / "switch.json").unlink()
         self.assertEqual(self.pimux("back", TMUX_PANE="%0").returncode, 0)
         self.assertIsNone(self.switched())
         # With no named dashboard running, the key toggles the unnamed one.
-        self.tmux("kill-session", "-t", "=pimux@foo")
+        self.tmux("kill-session", "-t", "=pimux/foo")
         (self.root / "display-popup.args").unlink()
         self.tmux("run-shell", "-t", "%0", binding)
         unnamed = self.tmux("show-option", "-gqv", "@pimux_native_pane")
@@ -4301,7 +4317,7 @@ echo y
         (self.root / "switch.json").unlink()
         self.tmux("run-shell", "-t", pane, binding)
         named = self.tmux("show-option", "-gqv", "@pimux_native_pane_foo")
-        self.assertEqual(self.tmux("display-message", "-p", "-t", named, "#{session_name}"), "pimux@foo")
+        self.assertEqual(self.tmux("display-message", "-p", "-t", named, "#{session_name}"), "pimux/foo")
         self.assertEqual(self.switched(), ["switch-client", "-t", named])
 
     def test_agent_list_is_a_tmux_menu_without_fzf(self):
