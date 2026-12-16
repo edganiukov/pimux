@@ -72,7 +72,7 @@ Creating, stopping and removing from the list need fzf; use the dashboard instea
 
 ## Named dashboards
 
-`pimux --name foo` opens a separate dashboard in tmux session `pimux/foo`.
+`pimux --name foo` opens a separate dashboard in tmux session `foo@pimux`.
 Sessions created from it (Enter, `Ctrl-N`, or `pimux --name foo new fix-auth`)
 belong to it, and it lists only those. The owner is kept in tmux and in
 `sessions.json`, so it survives stopping, resuming and tmux restarts.

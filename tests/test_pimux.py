@@ -4220,8 +4220,8 @@ echo y
         result = self.pimux("--name", name, **env)
         self.assertEqual(result.returncode, 0, result.stderr)
         dashboard = self.tmux("show-option", "-gqv", "@pimux_native_pane_" + name)
-        self.assertEqual(self.tmux("display-message", "-p", "-t", dashboard, "#{session_name}"), "pimux/" + name)
-        self.wait_until(lambda: f"Pi v1.2.3 · pimux/{name}" in self.screen(dashboard), "named dashboard did not start")
+        self.assertEqual(self.tmux("display-message", "-p", "-t", dashboard, "#{session_name}"), name + "@pimux")
+        self.wait_until(lambda: f"Pi v1.2.3 · {name}@pimux" in self.screen(dashboard), "named dashboard did not start")
         self.assertEqual(self.switched(), ["switch-client", "-t", dashboard])
         (self.root / "switch.json").unlink()
         return dashboard
@@ -4294,18 +4294,18 @@ echo y
         self.assertIn("dashboards --pick", command)
         # The same size as the agent list's popup, whichever picker runs in it.
         self.assertEqual(popup[popup.index("-w"):popup.index("-w") + 4], ["-w", "40%", "-h", "30%"])
-        subprocess.run(["sh", "-c", command], cwd=self.repo, env=dict(self.env, PICK="pimux/foo"),
+        subprocess.run(["sh", "-c", command], cwd=self.repo, env=dict(self.env, PICK="foo@pimux"),
                        check=True, timeout=10)
         self.assertEqual(self.switched(), ["switch-client", "-t", named])
         rows = (self.root / "rows").read_text().splitlines()
-        self.assertEqual([row.split(SEP)[1] for row in rows], ["pimux", "pimux/foo"])
+        self.assertEqual([row.split(SEP)[1] for row in rows], ["pimux", "foo@pimux"])
         self.assertIn("not running", rows[0])
         # Ownerless Pi on Pi's ← falls back to the unnamed dashboard, never creating it.
         (self.root / "switch.json").unlink()
         self.assertEqual(self.pimux("back", TMUX_PANE="%0").returncode, 0)
         self.assertIsNone(self.switched())
         # With no named dashboard running, the key toggles the unnamed one.
-        self.tmux("kill-session", "-t", "=pimux/foo")
+        self.tmux("kill-session", "-t", "=foo@pimux")
         (self.root / "display-popup.args").unlink()
         self.tmux("run-shell", "-t", "%0", binding)
         unnamed = self.tmux("show-option", "-gqv", "@pimux_native_pane")
@@ -4319,7 +4319,7 @@ echo y
         (self.root / "switch.json").unlink()
         self.tmux("run-shell", "-t", pane, binding)
         named = self.tmux("show-option", "-gqv", "@pimux_native_pane_foo")
-        self.assertEqual(self.tmux("display-message", "-p", "-t", named, "#{session_name}"), "pimux/foo")
+        self.assertEqual(self.tmux("display-message", "-p", "-t", named, "#{session_name}"), "foo@pimux")
         self.assertEqual(self.switched(), ["switch-client", "-t", named])
 
     def without_fzf(self):
@@ -4385,8 +4385,8 @@ echo y
         # The dashboard picker.
         named = self.open_named("foo")
         picker = self.picker_pane(path, "dashboards", "--pick")
-        self.wait_until(lambda: "pimux/foo" in self.screen(picker), "the dashboards did not show")
-        self.assertIn("▌ pimux                1 blocked · not running\n  pimux/foo            1 blocked\n", self.screen(picker))
+        self.wait_until(lambda: "foo@pimux" in self.screen(picker), "the dashboards did not show")
+        self.assertIn("▌ pimux                1 blocked · not running\n  foo@pimux            1 blocked\n", self.screen(picker))
         self.keys(picker, "C-j", "Enter")
         self.wait_until(lambda: self.switched() == ["switch-client", "-t", named], "enter did not open the dashboard")
 

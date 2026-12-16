@@ -23,14 +23,14 @@ import (
 
 const dashboardSession = "pimux"
 
-// A named dashboard (pimux --name foo) runs in tmux session pimux/foo.
-// Pimux never names another session with a /, nor a dashboard name with one;
-// unlike :, tmux targets take it literally.
+// A named dashboard (pimux --name foo) runs in tmux session foo@pimux.
+// Pimux never names another session with an @, nor a dashboard name with one;
+// unlike :, tmux targets take it literally, and only a leading @ is a window ID.
 func dashboardSessionName(name string) string {
 	if name == "" {
 		return dashboardSession
 	}
-	return dashboardSession + "/" + name
+	return name + "@" + dashboardSession
 }
 
 // The dashboard name a tmux session name stands for, if it is a dashboard's.
@@ -38,7 +38,7 @@ func dashboardName(session string) (string, bool) {
 	if session == dashboardSession {
 		return "", true
 	}
-	name, ok := strings.CutPrefix(session, dashboardSession+"/")
+	name, ok := strings.CutSuffix(session, "@"+dashboardSession)
 	return name, ok && validName.MatchString(name)
 }
 
