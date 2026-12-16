@@ -2,6 +2,9 @@
 
 Run Pi agents in tmux, in separate Git worktrees or side by side in one directory.
 The dashboard shows who needs input, what’s running, and what’s ready for review.
+Heavily inspired by `claude agents`.
+
+![pimux dashboard grouping Pi sessions by status](docs/screenshot.png)
 
 ## Quick start
 
