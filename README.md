@@ -64,6 +64,25 @@ from pimux (stopping only its own Pi pane if running) and keeps all files,
 worktrees, branches, sibling panes, and user locks.
 
 For a compact picker, use **tmux prefix + a** or `pimux --fzf` (requires fzf 0.74+ and `tput`).
+It lists every agent, whichever dashboard owns it. Without fzf, prefix + a
+shows the agents in a tmux menu instead.
+
+## Named dashboards
+
+`pimux --name foo` opens a separate dashboard in tmux session `pimux@foo`.
+Sessions created from it (Enter, `Ctrl-N`, or `pimux --name foo new fix-auth`)
+belong to it, and it lists only those. The owner is kept in tmux and in
+`sessions.json`, so it survives stopping, resuming and tmux restarts.
+The plain `pimux` dashboard still lists everything, including manual Pi
+sessions, and tags sessions owned by a named dashboard with `@foo`, as does
+prefix + a.
+
+**prefix + <-** leaves any dashboard. From a session with an owner it opens
+that dashboard, starting it if needed. From any other pane it toggles the plain
+dashboard, or, while a named dashboard is running, offers a picker of the
+running dashboards (fzf in a popup, else a tmux menu). `pimux dashboards` opens
+the same picker. Pi’s **<-** returns to the owner dashboard, else the plain one,
+if running.
 
 ## Setup and updates
 

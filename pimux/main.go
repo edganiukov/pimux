@@ -32,7 +32,7 @@ func Run() int {
 		fmt.Fprintln(os.Stderr, "pimux:", err)
 		return 1
 	}
-	a := &app{ctx: ctx, dir: dir, exe: exe, out: os.Stdout, errOut: os.Stderr}
+	a := &app{ctx: ctx, dir: dir, exe: exe, out: os.Stdout, errOut: os.Stderr, client: os.Getenv("PIMUX_CLIENT")}
 	result, err := a.dispatch(os.Args[1:])
 	if ctx.Err() != nil {
 		return int(backToList)

@@ -82,7 +82,7 @@ export async function publishName(name?: string, label?: string, id?: string) {
 	await runPimux(name === "pi" ? "protect" : "release", pane);
 }
 
-/** Show the pimux dashboard, if one is running. Without pimux this does nothing. */
+/** Show the dashboard owning this session, else the unnamed one, if running. Without pimux this does nothing. */
 export function pimuxBack() {
 	if (!pane) return;
 

@@ -115,13 +115,13 @@ func TestForceSummary(t *testing.T) {
 }
 
 func TestParsePane(t *testing.T) {
-	p, err := parsePane(strings.Join([]string{"%4", "$1", "task", "2.1", "/repo", "done", "123", "", "1", "/repo/.worktrees/task", "", "", "edit a.go", "a123", "456"}, sep))
+	p, err := parsePane(strings.Join([]string{"%4", "$1", "task", "2.1", "/repo", "done", "123", "", "1", "/repo/.worktrees/task", "", "", "edit a.go", "a123", "456", "foo"}, sep))
 	if err != nil || !p.Pi || p.State != done || p.Since != "123" || p.Title != "" || p.label() != "task" || p.Workspace != "/repo/.worktrees/task" ||
-		p.Activity != "edit a.go" || p.PiID != "a123" || p.handle() != "456-4" || p.Native {
+		p.Activity != "edit a.go" || p.PiID != "a123" || p.handle() != "456-4" || p.Native || p.Owner != "foo" {
 		t.Fatalf("pane = %#v, err = %v", p, err)
 	}
 	// The dashboard's pane is marked @pimux_native.
-	if p, err := parsePane(strings.Join([]string{"%5", "$2", "pimux", "0.0", "/repo", "", "", "", "0", "", "", "1", "", "", "456"}, sep)); err != nil || !p.Native || p.Pi {
+	if p, err := parsePane(strings.Join([]string{"%5", "$2", "pimux", "0.0", "/repo", "", "", "", "0", "", "", "1", "", "", "456", "bad owner"}, sep)); err != nil || !p.Native || p.Pi || p.Owner != "" {
 		t.Fatalf("dashboard pane = %#v, err = %v", p, err)
 	}
 	p.Title = "Refactor auth"

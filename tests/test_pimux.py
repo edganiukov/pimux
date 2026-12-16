@@ -86,6 +86,10 @@ with open(partial, "w") as f:
     json.dump(sys.argv[1:], f)
 os.replace(partial, os.path.join(os.environ["TEST_DIR"], "switch.json"))' "$@" ;;
 new-session) [ -n "$FAIL_NEW" ] && exit 1 ;;
+display-menu|display-popup)
+    # No client attaches; record what the menu or popup would show.
+    printf '%s\\037' "$@" > "$TEST_DIR/$1.args"
+    exit 0 ;;
 list-panes) [ -n "$FAIL_LIST_PANES" ] && exit 1 ;;
 esac
 exec "$REAL_TMUX" -S "$TEST_SOCKET" "$@"
@@ -4195,6 +4199,156 @@ echo y
         self.assertIn("usage: pimux [--fzf | list", result.stderr)
         self.open_dashboard()
 
+
+    def open_named(self, name, **env):
+        result = self.pimux("--name", name, **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dashboard = self.tmux("show-option", "-gqv", "@pimux_native_pane_" + name)
+        self.assertEqual(self.tmux("display-message", "-p", "-t", dashboard, "#{session_name}"), "pimux@" + name)
+        self.wait_until(lambda: f"Pi v1.2.3 · pimux@{name}" in self.screen(dashboard), "named dashboard did not start")
+        self.assertEqual(self.switched(), ["switch-client", "-t", dashboard])
+        (self.root / "switch.json").unlink()
+        return dashboard
+
+    def recorded(self, command):
+        path = self.root / (command + ".args")
+        return path.read_text().split(SEP)[:-1] if path.exists() else None
+
+    def test_named_dashboard_lists_only_the_sessions_it_created(self):
+        self.assertIn("invalid dashboard name", self.pimux("--name", "a b").stderr)
+        self.assertIn("usage:", self.pimux("--name", "foo", "list").stderr)
+        dashboard = self.open_named("foo")
+        # Reopening reuses it.
+        self.assertEqual(self.open_named("foo"), dashboard)
+        self.keys(dashboard, "C-n", "fresh", "Enter")
+        self.assertEqual(self.wait_for_pi()["args"], ["--name", "fresh"])
+        (self.root / "pi.json").unlink()
+        self.assertEqual(self.tmux("show-option", "-qv", "-t", "=fresh:", "@pimux_owner"), "foo")
+        (self.root / "next-id").write_text(self.second_id)
+        result = self.pimux("--name", "foo", "new", "other")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_for_pi()
+        (self.root / "pi.json").unlink()
+        self.assertEqual(self.tmux("show-option", "-qv", "-t", "=other:", "@pimux_owner"), "foo")
+        self.assertEqual(self.registered()["pi:" + self.second_id]["owner"], "foo")
+        result = self.pimux("new", "plain")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_for_pi()
+        self.assertEqual(self.tmux("show-option", "-qv", "-t", "=plain:", "@pimux_owner"), "")
+        self.until_refreshed(dashboard, lambda: "▢ fresh" in self.screen(dashboard) and "▢ other" in self.screen(dashboard),
+                             "owned sessions are not listed")
+        self.assertNotIn("plain", self.screen(dashboard))
+        self.assertNotIn(" @foo", self.screen(dashboard))
+        # The unnamed dashboard and the list show every session, tagged with its owner.
+        result = self.run_script("pimux-list.sh", args=("--rows",))
+        rows = {row.split(SEP)[1]: row for row in result.stdout.splitlines()}
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sum("\x1b[2m@foo\x1b[0m" in row for row in rows.values()), 2)
+        unnamed = self.open_dashboard()
+        self.until_refreshed(unnamed, lambda: "plain" in self.screen(unnamed), "the unnamed dashboard misses a session")
+        self.wait_until(lambda: "▢ fresh @foo\n" in self.screen(unnamed), "no owner tag")
+        self.assertIn("▢ other @foo\n    ▢ plain\n", self.screen(unnamed))
+
+    def test_left_key_goes_to_the_owner_dashboard_or_offers_the_running_ones(self):
+        named = self.open_named("foo")
+        result = self.pimux("--name", "foo", "new", "task")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_for_pi()
+        pane = self.tmux("list-panes", "-t", "=task", "-F", "#{pane_id}")
+        binding = self.tmux("list-keys", "-T", "prefix", "Left")
+        self.assertTrue(binding, self.tmux("list-keys"))
+        binding = shlex.split(binding)[-1]
+        self.assertIn("PIMUX_CLIENT=", binding)
+        for command in (("toggle",), ("back",)):
+            with self.subTest(command=command):
+                (self.root / "switch.json").unlink(missing_ok=True)
+                result = self.pimux(*command, TMUX_PANE=pane)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.switched(), ["switch-client", "-t", named])
+        # From inside a dashboard the key goes back.
+        self.assertEqual(self.pimux("toggle", TMUX_PANE=named).returncode, 0)
+        self.assertEqual(self.switched(), ["switch-client", "-l"])
+        # Without an owner, the key offers the dashboards, here with fzf in a popup.
+        (self.root / "switch.json").unlink()
+        self.tmux("run-shell", "-t", "%0", binding)
+        popup = self.recorded("display-popup")
+        self.assertIsNotNone(popup)
+        self.assertIsNone(self.switched())
+        command = popup[-1]
+        self.assertIn("dashboards --pick", command)
+        subprocess.run(["sh", "-c", command], cwd=self.repo, env=dict(self.env, PICK="pimux@foo"),
+                       check=True, timeout=10)
+        self.assertEqual(self.switched(), ["switch-client", "-t", named])
+        rows = (self.root / "rows").read_text().splitlines()
+        self.assertEqual([row.split(SEP)[1] for row in rows], ["pimux", "pimux@foo"])
+        self.assertIn("not running", rows[0])
+        # Ownerless Pi on Pi's ← falls back to the unnamed dashboard, never creating it.
+        (self.root / "switch.json").unlink()
+        self.assertEqual(self.pimux("back", TMUX_PANE="%0").returncode, 0)
+        self.assertIsNone(self.switched())
+        # With no named dashboard running, the key toggles the unnamed one.
+        self.tmux("kill-session", "-t", "=pimux@foo")
+        (self.root / "display-popup.args").unlink()
+        self.tmux("run-shell", "-t", "%0", binding)
+        unnamed = self.tmux("show-option", "-gqv", "@pimux_native_pane")
+        self.assertTrue(unnamed)
+        self.assertEqual(self.switched(), ["switch-client", "-t", unnamed])
+        self.assertIsNone(self.recorded("display-popup"))
+        # An owner dashboard that is not running is created.
+        (self.root / "switch.json").unlink()
+        self.assertEqual(self.pimux("back", TMUX_PANE=pane).returncode, 0)
+        self.assertEqual(self.switched(), ["switch-client", "-t", unnamed])
+        (self.root / "switch.json").unlink()
+        self.tmux("run-shell", "-t", pane, binding)
+        named = self.tmux("show-option", "-gqv", "@pimux_native_pane_foo")
+        self.assertEqual(self.tmux("display-message", "-p", "-t", named, "#{session_name}"), "pimux@foo")
+        self.assertEqual(self.switched(), ["switch-client", "-t", named])
+
+    def test_agent_list_is_a_tmux_menu_without_fzf(self):
+        result = self.pimux("--name", "foo", "new", "task#1")
+        self.assertIn("use letters, digits", result.stderr)
+        result = self.pimux("--name", "foo", "new", "task")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_for_pi()
+        pane = self.tmux("list-panes", "-t", "=task", "-F", "#{pane_id}")
+        self.tmux("set-option", "-p", "-t", pane, "@agent_state", "wait")
+        (self.bin / "fzf").unlink()
+        result = self.pimux("init", PATH=str(self.bin))
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        binding = self.tmux("list-keys", "-T", "prefix", "a")
+        self.assertNotIn("display-popup", binding)
+        self.assertIn("list --menu", binding)
+        self.assertEqual(self.tmux("show-messages").count("fzf not found"), 0)
+        self.tmux("run-shell", "-t", "%0", shlex.split(binding)[-1])
+        menu = self.recorded("display-menu")
+        self.assertIsNotNone(menu)
+        at = next((i for i, arg in enumerate(menu) if "task" in arg), None)
+        self.assertIsNotNone(at, menu)
+        self.assertEqual(menu[at], "◆ blocked  task  @foo")
+        # Choosing the item does what Enter does in the fzf list, through
+        # the menu's and run-shell's own format expansion.
+        (self.root / "switch.json").unlink(missing_ok=True)
+        command = self.tmux("display-message", "-p", "-t", "%0", menu[at + 2])
+        self.assertTrue(command.startswith("run-shell -b "), command)
+        script = self.root / "menu-item.conf"
+        script.write_text(command + "\n")
+        self.tmux("source-file", str(script))
+        session = self.tmux("display-message", "-p", "-t", pane, "#{session_id}")
+        self.wait_until(lambda: self.switched() == ["switch-client", "-t", session], "the menu item did not jump")
+
+    def test_resume_restores_the_owner(self):
+        result = self.pimux("--name", "foo", "new", "task")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_for_pi()
+        self.assertEqual(self.registered()["pi:" + self.first_id]["owner"], "foo")
+        self.tmux("kill-session", "-t", "=task")
+        (self.root / "pi.json").unlink()
+        self.assertIn("pi:" + self.first_id, self.listed_ids())
+        result = self.action("resume", "pi:" + self.first_id)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.wait_for_pi()["args"], ["--session", self.first_id, "--name", "task"])
+        self.assertEqual(self.tmux("show-option", "-qv", "-t", "=task:", "@pimux_owner"), "foo")
+        self.assertEqual(self.registered()["pi:" + self.first_id]["owner"], "foo")
 
 if __name__ == "__main__":
     unittest.main()

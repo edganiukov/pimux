@@ -23,31 +23,68 @@ import (
 
 const dashboardSession = "pimux"
 
+// A named dashboard (pimux --name foo) runs in tmux session pimux@foo.
+// Pimux never names another session with an @, nor a dashboard name with one.
+func dashboardSessionName(name string) string {
+	if name == "" {
+		return dashboardSession
+	}
+	return dashboardSession + "@" + name
+}
+
+// The dashboard name a tmux session name stands for, if it is a dashboard's.
+func dashboardName(session string) (string, bool) {
+	if session == dashboardSession {
+		return "", true
+	}
+	name, ok := strings.CutPrefix(session, dashboardSession+"@")
+	return name, ok && validName.MatchString(name)
+}
+
+func isDashboardSession(session string) bool {
+	_, ok := dashboardName(session)
+	return ok
+}
+
+// The server option pointing at a dashboard's pane; the unnamed dashboard
+// keeps the option older versions used.
+func nativeOption(name string) string {
+	if name == "" {
+		return "@pimux_native_pane"
+	}
+	return "@pimux_native_pane_" + name
+}
+
 // The running dashboard's pane, or a zero pane when there is none.
-func (a *app) dashboardPane() pane {
-	if id := a.option("@pimux_native_pane", ""); id != "" {
+func (a *app) dashboardPane(name string) pane {
+	session := dashboardSessionName(name)
+	if id := a.option(nativeOption(name), ""); id != "" {
 		text, _ := a.output("tmux", "display-message", "-p", "-t", id, paneFormat)
+		// Another dashboard's pane is never this one's, but the unnamed
+		// dashboard may live in a legacy session under another name.
 		if p, err := parsePane(text); err == nil && p.ID == id && p.Native {
-			return p
+			if other, ok := dashboardName(p.Session); p.Session == session || (name == "" && (!ok || other == "")) {
+				return p
+			}
 		}
 	}
 	// Losing the server option need not mean losing the dashboard.
-	text, _ := a.output("tmux", "list-panes", "-s", "-t", "="+dashboardSession,
+	text, _ := a.output("tmux", "list-panes", "-s", "-t", "="+session,
 		"-f", "#{==:#{@pimux_native},1}", "-F", paneFormat)
 	p, err := parsePane(text)
-	if err != nil || !p.Native || p.Session != dashboardSession {
+	if err != nil || !p.Native || p.Session != session {
 		return pane{}
 	}
-	_ = a.run("tmux", "set-option", "-g", "@pimux_native_pane", p.ID, ";",
+	_ = a.run("tmux", "set-option", "-g", nativeOption(name), p.ID, ";",
 		"set-option", "-t", p.SessionID, "@pimux_dashboard", "1")
 	return p
 }
 
-// Switches to the dashboard, creating it first if needed. From the dashboard
-// itself it goes back to the previous session, so one key toggles.
+// Switches to the dashboard (a.name's), creating it first if needed. From
+// the dashboard itself it goes back to the previous session, so one key toggles.
 func (a *app) openDashboard() error {
 	pane := os.Getenv("TMUX_PANE")
-	id := a.dashboardPane().ID
+	id := a.dashboardPane(a.name).ID
 	if id == "" {
 		var err error
 		if id, err = a.newDashboard(pane); err != nil {
@@ -64,13 +101,14 @@ func (a *app) openDashboard() error {
 	if pane == "" && os.Getenv("TMUX") == "" {
 		return a.run("tmux", "attach-session", "-t", id)
 	}
-	return a.run("tmux", "switch-client", "-t", id)
+	return a.run("tmux", a.clientArgs("switch-client", "-t", id)...)
 }
 
 // Older dashboards didn't mark the session. Recover one only from inside
 // it, with its explicit detach setting and a pointer to a vanished pane.
+// Named dashboards always mark theirs.
 func (a *app) legacyDashboard(session string, caller pane) bool {
-	if caller.SessionID != session || caller.Workspace != "" {
+	if a.name != "" || caller.SessionID != session || caller.Workspace != "" {
 		return false
 	}
 	detach, _ := a.output("tmux", "show-option", "-qv", "-t", session, "detach-on-destroy")
@@ -96,20 +134,24 @@ func (a *app) newDashboard(from string) (string, error) {
 			caller, dir = p, p.Path
 		}
 	}
-	args := []string{"new-session", "-s", dashboardSession}
-	session, _ := a.output("tmux", "display-message", "-p", "-t", "="+dashboardSession+":", "#{session_id}")
+	name := dashboardSessionName(a.name)
+	args := []string{"new-session", "-s", name}
+	session, _ := a.output("tmux", "display-message", "-p", "-t", "="+name+":", "#{session_id}")
 	if session != "" {
 		marker, _ := a.output("tmux", "show-option", "-qv", "-t", session, "@pimux_dashboard")
 		if marker != "1" && !a.legacyDashboard(session, caller) {
-			return "", fmt.Errorf("tmux session %q already exists and is not the pimux dashboard", dashboardSession)
+			return "", fmt.Errorf("tmux session %q already exists and is not the pimux dashboard", name)
 		}
 		args = []string{"new-window", "-t", session + ":"}
 	}
 	if main, err := a.mainWorktree(dir); err == nil {
 		dir = main
 	}
-	args = append(args, "-d", "-c", dir, "-P", "-F", "#{pane_id}", "--", a.exe, "--run")
-	id, err := a.output("tmux", args...)
+	args = append(args, "-d", "-c", dir, "-P", "-F", "#{pane_id}", "--", a.exe)
+	if a.name != "" {
+		args = append(args, "--name", a.name)
+	}
+	id, err := a.output("tmux", append(args, "--run")...)
 	if err != nil {
 		return "", err
 	}
@@ -118,25 +160,49 @@ func (a *app) newDashboard(from string) (string, error) {
 		"set-option", "-p", "-t", id, "remain-on-exit", "off", ";",
 		"set-option", "-t", id, "detach-on-destroy", "off", ";",
 		"set-option", "-t", id, "@pimux_dashboard", "1", ";",
-		"set-option", "-g", "@pimux_native_pane", id)
+		"set-option", "-g", nativeOption(a.name), id)
 }
 
-// What Pi's ← key runs: show the dashboard, or leave it from inside. It never
-// creates one.
+// What Pi's ← key runs: show the dashboard owning the pane's session, else
+// the unnamed one, or leave a dashboard from inside. It never creates one.
 func (a *app) back() error {
-	id := a.dashboardPane().ID
-	if id == "" {
-		return nil
-	}
-	if id == os.Getenv("TMUX_PANE") {
+	caller := a.callerPane()
+	if caller.Native {
 		a.lastSession()
 		return nil
 	}
-	return a.run("tmux", "switch-client", "-t", id)
+	id := ""
+	if caller.Owner != "" {
+		id = a.dashboardPane(caller.Owner).ID
+	}
+	if id == "" {
+		id = a.dashboardPane("").ID
+	}
+	if id == "" {
+		return nil
+	}
+	if id == caller.ID {
+		a.lastSession() // a legacy dashboard pane, unmarked
+		return nil
+	}
+	return a.run("tmux", a.clientArgs("switch-client", "-t", id)...)
+}
+
+// The pane a command or key binding ran in (TMUX_PANE), or a zero pane.
+func (a *app) callerPane() pane {
+	id := os.Getenv("TMUX_PANE")
+	if id == "" {
+		return pane{}
+	}
+	text, _ := a.output("tmux", "display-message", "-p", "-t", id, paneFormat)
+	if p, err := parsePane(text); err == nil && p.ID == id {
+		return p
+	}
+	return pane{}
 }
 
 // A client with no previous session has nowhere to go back to.
-func (a *app) lastSession() { _, _ = a.output("tmux", "switch-client", "-l") }
+func (a *app) lastSession() { _, _ = a.output("tmux", a.clientArgs("switch-client", "-l")...) }
 
 // Whether a client shows the dashboard. Hidden, it skips discovery.
 func (a *app) dashboardVisible() bool {
@@ -452,6 +518,9 @@ func matches(r row, query string) bool {
 		label = r.Status
 	}
 	text := strings.Join([]string{r.Name, r.Session, r.Branch, r.Location, r.Project, label, r.Age, r.Title}, " ")
+	if r.Owner != "" {
+		text += " @" + r.Owner
+	}
 	for _, term := range strings.Fields(query) {
 		haystack := text
 		if strings.ToLower(term) == term {

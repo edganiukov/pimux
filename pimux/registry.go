@@ -67,7 +67,7 @@ func readRegistry(path string) (map[string]workspace, bool, error) {
 		id, local := strings.CutPrefix(key, "local:")
 		if (key != w.Path && key != w.key() && !(local && validPiID.MatchString(id))) ||
 			!filepath.IsAbs(w.Path) || !filepath.IsAbs(w.Main) || !valid ||
-			(w.PiID != "" && !validPiID.MatchString(w.PiID)) {
+			(w.PiID != "" && !validPiID.MatchString(w.PiID)) || (w.Owner != "" && !validName.MatchString(w.Owner)) {
 			return nil, false, fmt.Errorf("%s: invalid workspace entry %q", path, key)
 		}
 		// Without a Pi ID only the managed checkout is known. Never pass

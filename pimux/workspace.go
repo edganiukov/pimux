@@ -27,12 +27,14 @@ type workspace struct {
 	PiID     string `json:"pi_id,omitempty"`
 	Pane     string `json:"pane,omitempty"`   // last observed server and pane, never an action target
 	Manual   bool   `json:"manual,omitempty"` // Pi session outside the managed worktree convention
+	Owner    string `json:"owner,omitempty"`  // the named dashboard (pimux --name) it was created from; "" for the unnamed one or none
 }
 
 func (w workspace) sessionName() string { return cmp.Or(w.TmuxName, w.Name) }
 
 func (w workspace) treeOnly() workspace {
-	return workspace{Path: w.Path, Main: w.Main, Name: w.Name, Clone: w.Clone, Branch: w.Branch}
+	// The owner belongs to the worktree's creation, not to a Pi session.
+	return workspace{Path: w.Path, Main: w.Main, Name: w.Name, Clone: w.Clone, Branch: w.Branch, Owner: w.Owner}
 }
 
 // Only Git workspaces without a Pi session use their path as an action target.
@@ -45,6 +47,8 @@ func (w workspace) key() string {
 
 func (w *workspace) observe(p pane) {
 	w.TmuxName, w.TmuxID, w.Pane = p.Session, p.SessionID, p.handle()
+	// A session restored without its tmux option keeps its saved owner.
+	w.Owner = cmp.Or(p.Owner, w.Owner)
 	if p.Pi {
 		w.PiName = cmp.Or(p.Title, w.PiName)
 		w.PiID = cmp.Or(p.PiID, w.PiID)
@@ -75,6 +79,7 @@ func (base workspace) observed(p pane, saved []workspace) workspace {
 	for _, prev := range saved {
 		if prev.hasAgent(p) {
 			base.PiName = prev.PiName
+			base.Owner = cmp.Or(prev.Owner, base.Owner)
 			break
 		}
 	}

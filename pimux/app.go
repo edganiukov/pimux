@@ -27,9 +27,26 @@ type app struct {
 
 	dashboard  bool
 	navigation string
+	// The named dashboard (pimux --name) this runs for: it lists only the
+	// sessions it owns, and the sessions it creates are its own. "" is the
+	// unnamed dashboard, which lists every session.
+	name string
+	// The tmux client a key binding ran for (PIMUX_CLIENT), so that a
+	// background command moves and shows menus on that client.
+	client string
 }
 
 func (a *app) dispatch(args []string) (outcome, error) {
+	if len(args) >= 2 && args[0] == "--name" {
+		if !validName.MatchString(args[1]) {
+			return closePopup, fmt.Errorf("invalid dashboard name %q: use letters, digits, _ or -, starting with a letter or digit", args[1])
+		}
+		a.name, args = args[1], args[2:]
+		// Only opening, running and creating sessions are per dashboard.
+		if len(args) > 0 && args[0] != "--run" && args[0] != "new" {
+			return closePopup, usage
+		}
+	}
 	if len(args) == 0 {
 		return closePopup, a.openDashboard()
 	}
@@ -59,6 +76,23 @@ func (a *app) dispatch(args []string) (outcome, error) {
 		}
 		if len(args) == 2 && args[1] == "--scope" {
 			return closePopup, a.toggleScope()
+		}
+		if len(args) == 2 && args[1] == "--menu" {
+			// Internal: prefix + a without fzf, as a tmux menu.
+			return closePopup, a.agentMenu()
+		}
+	case "dashboards":
+		if len(args) == 1 {
+			return closePopup, a.showDashboards()
+		}
+		if len(args) == 2 && args[1] == "--pick" {
+			// Internal: the fzf picker, in the popup showDashboards opens.
+			return closePopup, a.pickDashboard()
+		}
+	case "toggle":
+		// Internal: what prefix + Left runs.
+		if len(args) == 1 {
+			return closePopup, a.toggle()
 		}
 	case "back":
 		if len(args) == 1 {
@@ -98,15 +132,18 @@ func (a *app) dispatch(args []string) (outcome, error) {
 			return closePopup, a.initTmux(true)
 		}
 	}
-	return closePopup, fmt.Errorf("usage: pimux [--fzf | list [--rows|--refresh|--scope] | back | new [<name>[@<base>]] | action <jump|resume|shell|stop|remove> <target> | status | init]")
+	return closePopup, usage
 }
+
+var usage = errors.New("usage: pimux [--fzf | list [--rows|--refresh|--scope] | dashboards | back | new [<name>[@<base>]] | action <jump|resume|shell|stop|remove> <target> | status | init], or pimux --name <dashboard> [new [<name>[@<base>]]]")
 
 func (a *app) command(name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(a.ctx, name, args...)
 	cmd.Dir = a.dir
 	// Snapshot context belongs to fzf callbacks, not new agent sessions/hooks.
 	for _, entry := range cmd.Environ() {
-		if strings.HasPrefix(entry, "PIMUX_ROWS_FILE=") || strings.HasPrefix(entry, "PIMUX_SCOPE_FILE=") {
+		if strings.HasPrefix(entry, "PIMUX_ROWS_FILE=") || strings.HasPrefix(entry, "PIMUX_SCOPE_FILE=") ||
+			strings.HasPrefix(entry, "PIMUX_CLIENT=") {
 			continue
 		}
 		cmd.Env = append(cmd.Env, entry)
@@ -229,7 +266,16 @@ func (a *app) switchClient(target string) error {
 		a.navigation = target
 		return nil
 	}
-	return a.run("tmux", "switch-client", "-t", target)
+	return a.run("tmux", a.clientArgs("switch-client", "-t", target)...)
+}
+
+// A tmux command for the client a key binding ran for, if known. Without
+// one, tmux picks the client itself, as it does for a command in a pane.
+func (a *app) clientArgs(command string, args ...string) []string {
+	if a.client != "" {
+		return append([]string{command, "-c", a.client}, args...)
+	}
+	return append([]string{command}, args...)
 }
 
 func (a *app) worktrees(dir string) ([]worktree, error) {
@@ -367,6 +413,7 @@ func (a *app) recordSession(w workspace, target string, created bool, before map
 	if created && !w.Manual {
 		args = append([]string{"set-option", "-t", target, "@pimux_workspace", w.Path, ";"}, args...)
 	}
+	args = append(ownerOption(w, target, created), args...)
 	text, err := a.output("tmux", args...)
 	if err != nil {
 		return err
@@ -377,9 +424,27 @@ func (a *app) recordSession(w workspace, target string, created bool, before map
 	}
 	w.observe(p)
 	if w.PiID == "" {
-		return nil // session_start or discovery will save the actual Pi ID.
+		// session_start or discovery will save the actual Pi ID. Its
+		// worktree keeps its owner meanwhile, even if Pi never starts.
+		if w.Owner != "" && !w.Manual {
+			return reconcileRegistry(before, []workspace{w.treeOnly()}, nil)
+		}
+		return nil
 	}
 	return reconcileRegistry(before, []workspace{w}, nil)
+}
+
+// Marks a session with its owner dashboard, before Pi's startup saves it.
+// A resumed session gets its owner back; an existing session keeps its own.
+func ownerOption(w workspace, target string, created bool) []string {
+	if w.Owner == "" {
+		return nil
+	}
+	flags := "-q"
+	if !created {
+		flags = "-qo"
+	}
+	return []string{"set-option", flags, "-t", target, "@pimux_owner", w.Owner, ";"}
 }
 
 // Reuse an associated session even after its shells cd away or it is renamed.
@@ -392,7 +457,7 @@ func (a *app) workspaceSession(w workspace, panes []pane) (string, error) {
 		if p.Workspace == "" && p.Session == name && (w.Manual || w.Pane != "") {
 			// Prefer the original server and session over cwd: the last
 			// matching window can close, and a name can be reassigned.
-			match := p.Path == w.Path && name != dashboardSession
+			match := p.Path == w.Path && !isDashboardSession(name)
 			if w.Manual && w.TmuxID != "" && w.Pane != "" {
 				match = p.SessionID == w.TmuxID && strings.HasPrefix(w.Pane, p.Server+"-")
 			}
@@ -406,8 +471,8 @@ func (a *app) workspaceSession(w workspace, panes []pane) (string, error) {
 	}
 	// The dashboard is deliberately absent from panes, and may have
 	// restarted. Only reuse its verified session, never the pane itself.
-	if w.Manual && name == dashboardSession {
-		if p := a.dashboardPane(); p.Session == name && p.Workspace == "" {
+	if dashboard, ok := dashboardName(name); w.Manual && ok {
+		if p := a.dashboardPane(dashboard); p.Session == name && p.Workspace == "" {
 			return p.SessionID, nil
 		}
 	}
@@ -814,7 +879,7 @@ func (a *app) openSession(w workspace, session string, resume bool) error {
 			if !w.Manual {
 				return fmt.Errorf("tmux session already exists in another directory: %s", name)
 			}
-		} else if name != dashboardSession {
+		} else if !isDashboardSession(name) {
 			args = append(args, "-s", name)
 		}
 	}
@@ -852,7 +917,12 @@ func (a *app) openSession(w workspace, session string, resume bool) error {
 			return err
 		}
 	} else if created && !w.Manual {
-		if err := a.run("tmux", "set-option", "-t", target, "@pimux_workspace", w.Path); err != nil {
+		args := append(ownerOption(w, target, created), "set-option", "-t", target, "@pimux_workspace", w.Path)
+		if err := a.run("tmux", args...); err != nil {
+			return err
+		}
+	} else if owner := ownerOption(w, target, created); owner != nil {
+		if err := a.run("tmux", owner[:len(owner)-1]...); err != nil {
 			return err
 		}
 	}
@@ -1522,7 +1592,7 @@ func (a *app) createSession(query, prompt string) (outcome, error) {
 	if err != nil {
 		return backToList, err
 	}
-	w := workspace{Path: managedPath(main, name), Main: main, Name: name, PiName: name}
+	w := workspace{Path: managedPath(main, name), Main: main, Name: name, PiName: name, Owner: a.name}
 	w.Clone = tool == "clove" && a.cloveManaged()
 	result := closePopup
 	if w.Clone {
@@ -1696,6 +1766,11 @@ func (a *app) agentRows(scope string) ([]row, error) {
 		r := makeRow(p.ID, cmp.Or(p.Title, p.Session), p.Location, project(path), p.State, "", stateAge(p.Since, now), question)
 		r.Session, r.Path, r.Activity, r.Root = p.Session, path, p.Activity, cmp.Or(mainOf(path), path)
 		r.PiID = p.PiID
+		owner := p.Owner
+		if validPiID.MatchString(p.PiID) {
+			owner = cmp.Or(owner, registered["pi:"+p.PiID].Owner)
+		}
+		r.own(owner)
 		if validPiID.MatchString(p.PiID) && registered["pi:"+p.PiID].Path == "" {
 			published[p.PiID] = p
 		}
@@ -1737,6 +1812,9 @@ func (a *app) agentRows(scope string) ([]row, error) {
 				if w.sameTree(prev) && w.hasManagedPath() {
 					ok = true
 					saved = append(saved, prev)
+					if prev.PiID == "" {
+						w.Owner = prev.Owner // a worktree whose Pi has not registered yet
+					}
 				}
 			}
 			if !ok && !(associated[tree.Path] && w.hasManagedPath()) {
@@ -1796,6 +1874,7 @@ func (a *app) agentRows(scope string) ([]row, error) {
 				r := makeRow(s.key(), cmp.Or(s.PiName, s.sessionName()), "-", filepath.Base(main), "stopped",
 					status, stateAge(committed, now), "")
 				r.Session, r.Branch, r.Path, r.Root, r.PiID = s.sessionName(), w.Branch, tree.Path, main, s.PiID
+				r.own(s.Owner)
 				if since, err := strconv.ParseInt(committed, 10, 64); err == nil && since > 0 {
 					r.Since = since
 				}
@@ -1833,6 +1912,7 @@ func (a *app) agentRows(scope string) ([]row, error) {
 		for _, s := range stopped {
 			r := makeRow(s.key(), cmp.Or(s.PiName, s.TmuxName), "-", project(path), "stopped", "manual", "", "")
 			r.Session, r.Branch, r.Path, r.Root, r.PiID = s.TmuxName, s.Branch, path, s.Main, s.PiID
+			r.own(s.Owner)
 			rows = append(rows, r)
 		}
 	}
@@ -1859,8 +1939,10 @@ func (a *app) agentRows(scope string) ([]row, error) {
 		}
 		r := makeRow(p.SessionID, p.Session, "-", project(p.Workspace), "stopped", "session", "", "")
 		r.Session, r.Path, r.Root = p.Session, p.Workspace, cmp.Or(mainOf(p.Workspace), p.Workspace)
+		r.own(p.Owner)
 		rows = append(rows, r)
 	}
+	rows = ownedBy(rows, a.name)
 	sort.Slice(rows, func(i, j int) bool {
 		if rows[i].Rank != rows[j].Rank {
 			return rows[i].Rank < rows[j].Rank

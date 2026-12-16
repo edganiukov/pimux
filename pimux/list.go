@@ -20,6 +20,7 @@ type row struct {
 	Name, Location, Project, Status, Age, Title string
 	Path, Activity, Root                        string
 	Session, Branch, PiID                       string // tmux session and stopped worktree ref, respectively
+	Owner                                       string // the named dashboard owning the session, if any
 }
 
 // The rank groups the list: waiting first, then busy, done, idle and stopped.
@@ -71,14 +72,48 @@ func makeRow(id, name, location, project string, state agentState, status, age, 
 		title = ""
 	}
 
-	rank, icon, label := stateDisplay(state)
-	if status != "" {
-		label = status
-	}
-	r := row{Rank: rank, ID: id, Display: fmt.Sprintf("%s %-20s %-5s %-14s %-8s %4s  %s",
-		icon, truncate(name, 20), location, truncate(project, 14), label, age, truncate(title, 40))}
+	rank, _, _ := stateDisplay(state)
+	r := row{Rank: rank, ID: id}
 	r.State, r.Name, r.Location, r.Project, r.Status, r.Age, r.Title = state, name, location, project, status, age, title
+	r.Display = r.display()
 	return r
+}
+
+// The fzf list's line: the owner, if any, is a dim tag in the name's column.
+func (r row) display() string {
+	_, icon, label := stateDisplay(r.State)
+	if r.Status != "" {
+		label = r.Status
+	}
+	name := fmt.Sprintf("%-20s", truncate(r.Name, 20))
+	if r.Owner != "" {
+		tag := truncate("@"+r.Owner, 12)
+		short := truncate(r.Name, max(20-1-len([]rune(tag)), 1))
+		gap := strings.Repeat(" ", max(20-len([]rune(short))-1-len([]rune(tag)), 0))
+		name = short + " \x1b[2m" + tag + "\x1b[0m" + gap
+	}
+	return fmt.Sprintf("%s %s %-5s %-14s %-8s %4s  %s",
+		icon, name, r.Location, truncate(r.Project, 14), label, r.Age, truncate(r.Title, 40))
+}
+
+// Sets the row's owner dashboard, which its line shows.
+func (r *row) own(owner string) {
+	r.Owner = owner
+	r.Display = r.display()
+}
+
+// A named dashboard lists only the sessions it owns; the unnamed one, all.
+func ownedBy(rows []row, name string) []row {
+	if name == "" {
+		return rows
+	}
+	var owned []row
+	for _, r := range rows {
+		if r.Owner == name {
+			owned = append(owned, r)
+		}
+	}
+	return owned
 }
 
 var managedDirectory = regexp.MustCompile(`^(.*)/\.worktrees/[^/]+(/.*)?$`)

@@ -452,6 +452,10 @@ func (m *dashboardModel) view() []string {
 	if d.version != "" {
 		title += dimStyle.render(" v" + d.version)
 	}
+	if d.a.name != "" {
+		// A named dashboard lists only its own sessions; say whose.
+		title += dimStyle.render(" · ") + boldStyle.render(dashboardSessionName(d.a.name))
+	}
 	top := []string{
 		"",
 		"  " + logo[0] + "  " + title,
@@ -670,7 +674,8 @@ func (m *dashboardModel) body() ([]string, int, int) {
 	case slices.ContainsFunc(rows, func(r row) bool { return r.Root != rows[0].Root }):
 		second = func(r row) string { return lastPart(tilde(r.Root), dirMax) }
 	}
-	c := layout(rows, m.width, d.facts, second)
+	// The unnamed dashboard tags the rows a named dashboard owns.
+	c := layout(rows, m.width, d.facts, second, d.a.name == "")
 	if text := d.empty(); text != "" {
 		lines = append(lines, "    "+dimStyle.render(text))
 	}
@@ -719,6 +724,7 @@ func (m *dashboardModel) body() ([]string, int, int) {
 // the changes, commits ahead, pull request and age, each as wide as its
 // widest and blank on a row without it.
 type columns struct {
+	tags                         bool // owner tags after the names
 	name, second                 int
 	text                         func(row) string // the second column's, or nil
 	adds, dels, ahead, pull, age int
@@ -731,8 +737,8 @@ const nameMax, dirMax, textMin = 32, 24, 10
 // Settles the columns for the rows on screen. While any row's main text
 // would get less than its minimum, the second column goes, from every row;
 // a row that still does not fit wraps (see render).
-func layout(rows []row, width int, facts func(row) facts, second func(row) string) columns {
-	c := columns{text: second}
+func layout(rows []row, width int, facts func(row) facts, second func(row) string, tags bool) columns {
+	c := columns{text: second, tags: tags}
 	for _, r := range rows {
 		f := facts(r)
 		c.adds, c.dels, c.ahead = max(c.adds, textWidth(f.adds)), max(c.dels, textWidth(f.dels)), max(c.ahead, textWidth(f.ahead))
@@ -750,7 +756,7 @@ func (c *columns) fitNames(rows []row) {
 	c.name, c.second = 0, 0
 	for _, r := range rows {
 		name, second := c.label(r)
-		c.name, c.second = max(c.name, textWidth(name)), max(c.second, textWidth(second))
+		c.name, c.second = max(c.name, textWidth(name)+textWidth(c.tag(r))), max(c.second, textWidth(second))
 	}
 }
 
@@ -760,6 +766,14 @@ func (c columns) label(r row) (name, second string) {
 		second = c.text(r)
 	}
 	return cut(r.Name, nameMax), second
+}
+
+// A row's owner dashboard, after its name, if the columns show owners.
+func (c columns) tag(r row) string {
+	if !c.tags || r.Owner == "" {
+		return ""
+	}
+	return " @" + r.Owner
 }
 
 // Where the main text starts: after the marker, the icon, the name and the
@@ -835,7 +849,11 @@ func (c columns) render(r row, selected bool, mark string, width int, f facts) [
 		marker, name = "  "+selectStyle.render("❯")+" ", selectStyle
 	}
 	label, second := c.label(r)
-	line := marker + icon + " " + pad(name.render(label), c.name) + "  "
+	shown := name.render(label)
+	if tag := c.tag(r); tag != "" {
+		shown += dimStyle.render(tag)
+	}
+	line := marker + icon + " " + pad(shown, c.name) + "  "
 	if c.second > 0 {
 		line += pad(dimStyle.render(second), c.second) + "  "
 	}

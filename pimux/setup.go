@@ -116,13 +116,16 @@ func (a *app) configureTmux() error {
 	if err := a.interpolate("pimux_blocked", "#("+shellQuote(a.exe)+" status)", "status-right"); err != nil {
 		return err
 	}
-	// The dashboard needs no fzf. run-shell has no TMUX_PANE, so set it.
+	// The dashboard needs no fzf. run-shell has no TMUX_PANE, so set it,
+	// and the client, for a popup or menu and for switching.
+	caller := "TMUX_PANE='#{pane_id}' PIMUX_CLIENT='#{client_name}' "
 	if err := a.bind("@pimux-native-key", "Left", "run-shell", "-b",
-		"TMUX_PANE='#{pane_id}' "+shellQuote(a.exe)); err != nil {
+		caller+formatEscape(shellQuote(a.exe))+" toggle"); err != nil {
 		return err
 	}
+	// Without fzf the agent list is a tmux menu.
 	if _, err := exec.LookPath("fzf"); err != nil {
-		return a.run("tmux", "display-message", "pimux: fzf not found on PATH, agent list unbound")
+		return a.bind("@pimux-key", "a", "run-shell", "-b", caller+formatEscape(shellQuote(a.exe))+" list --menu")
 	}
 	return a.bind("@pimux-key", "a", "display-popup", "-E",
 		"-w", a.option("@pimux-width", "50%"), "-h", a.option("@pimux-height", "30%"),

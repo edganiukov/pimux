@@ -889,7 +889,7 @@ func TestDashboardGoneSessionPins(t *testing.T) {
 	// Stub tmux list-panes to report one live Pi pane not yet in sessions.json.
 	bin := t.TempDir()
 	tmuxStub := filepath.Join(bin, "tmux")
-	line := strings.Join([]string{"%9", "$1", "mono", "0.0", "/work/mono", "", "", "Live", "1", "", "", "0", "", "live-id", "123"}, sep)
+	line := strings.Join([]string{"%9", "$1", "mono", "0.0", "/work/mono", "", "", "Live", "1", "", "", "0", "", "live-id", "123", ""}, sep)
 	script := "#!/bin/sh\nprintf '%s\\n' '" + line + "'\n"
 	if err := os.WriteFile(tmuxStub, []byte(script), 0755); err != nil {
 		t.Fatal(err)
