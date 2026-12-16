@@ -143,8 +143,9 @@ func TestDashboardViewEmptyStateAndHelp(t *testing.T) {
 	m.d.update(key{name: "?", text: "?"})
 	_, plain, _ = viewLines(t, m)
 	n := len(plain)
-	if plain[n-len(dashboardKeys)-1] != strings.Repeat("─", 70) || plain[n-len(dashboardKeys)] != "  enter   start a session on the typed task, else open the row" ||
-		plain[n-1] != "  ctrl-c  quit the dashboard" || !strings.Contains(strings.Join(plain, "\n"), "right   peek") ||
+	if plain[n-len(dashboardKeys)-1] != strings.Repeat("─", 70) || plain[n-len(dashboardKeys)] != "  enter     start a session on the typed task, else open the row" ||
+		plain[n-len(dashboardKeys)+1] != "  alt-enter the same for a task, but without a worktree" ||
+		plain[n-1] != "  ctrl-c    quit the dashboard" || !strings.Contains(strings.Join(plain, "\n"), "right     peek") ||
 		strings.Contains(strings.Join(plain, "\n"), "? for shortcuts") {
 		t.Fatalf("shortcuts:\n%s", strings.Join(plain, "\n"))
 	}
@@ -572,7 +573,7 @@ func TestDashboardViewTaskLines(t *testing.T) {
 	press(&m.d, "shift+enter")
 	m.d.update(key{text: "a task that does not fit on the input line\nthen"})
 	_, plain, x := viewLines(t, m)
-	want := []string{rule, "❯ fix the login", "  a task that does not fit", "  on the input line", "  then", rule, "  ? for shortcuts"}
+	want := []string{rule, "❯ fix the login", "  a task that does not fit", "  on the input line", "  then", rule, "  enter worktree · alt-enter n"}
 	if got := plain[len(plain)-len(want):]; !reflect.DeepEqual(got, want) || x != 6 {
 		t.Fatalf("task lines, cursor at %d:\n%s", x, strings.Join(plain, "\n"))
 	}
@@ -582,7 +583,7 @@ func TestDashboardViewTaskLines(t *testing.T) {
 		typeText(&m.d, fmt.Sprint(i))
 	}
 	_, plain, x = viewLines(t, m)
-	want = []string{rule, "❯ 2", "  3", "  4", "  5", "  6", "  7", "  8", "  9", rule, "  ? for shortcuts"}
+	want = []string{rule, "❯ 2", "  3", "  4", "  5", "  6", "  7", "  8", "  9", rule, "  enter worktree · alt-enter n"}
 	if got := plain[len(plain)-len(want):]; !reflect.DeepEqual(got, want) || x != 3 || plain[6] != "    Needs input" {
 		t.Fatalf("long task, cursor at %d:\n%s", x, strings.Join(plain, "\n"))
 	}
@@ -655,7 +656,7 @@ func TestDashboardViewQueue(t *testing.T) {
 	typeText(d, "fix the login redirect loop")
 	press(d, "enter")
 	press(d, "ctrl+n")
-	typeText(d, "docs-fix")
+	typeText(d, "docs-fix@")
 	press(d, "enter")
 	d.update(askResult{kind: removePrompt, target: w.Path, removal: removal{w: w}})
 	typeText(d, "old")

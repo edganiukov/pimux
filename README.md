@@ -17,14 +17,19 @@ go install  # or make install
 Put the install directory (usually `~/go/bin`) on `PATH`.
 
 Run `pimux` from a Git repository. Type a task and press **Enter** to start
-an agent, or choose a branch name and base yourself:
+an agent in a new worktree, or **Alt-Enter** to start it without one. Or name
+the session yourself:
 
 ```sh
-pimux new fix-auth@main
+pimux new fix-auth@main  # branch fix-auth from main, in .worktrees/fix-auth
+pimux new fix-auth@      # the same, from HEAD
+pimux new notes          # no worktree
 ```
 
-This creates branch `fix-auth` from `main`, checks it out in `.worktrees/fix-auth`,
-and starts Pi in a tmux session named `fix-auth`.
+With `@`, pimux creates the branch, checks it out in `.worktrees/<name>` and
+starts Pi there in a tmux session of that name. Without `@`, Pi starts in the
+project's main checkout (or, outside Git, the current directory) as a manual
+session: nothing is created on disk, and `Ctrl-D` only forgets it.
 
 ## Dashboard
 
@@ -35,8 +40,9 @@ empty editor to return to it. The list uses Pi’s session name when available.
 | --- | --- |
 | `up` / `down`, then `Enter` | Open or resume a session |
 | `->` | From empty input, preview the agent and type a reply; `Enter` sends |
+| `Enter` / `Alt-Enter` | With a task typed, start a session for it with / without a worktree |
 | `/` | Search sessions |
-| `Ctrl-N` | Create a session by name or `name@base` |
+| `Ctrl-N` | Create a session by name: `name` (no worktree), `name@` or `name@base` (worktree) |
 | `Ctrl-O` | Open a shell in the worktree |
 | `Ctrl-R` | Rename the session: edit its name, then `Enter` |
 | `Ctrl-E` | Refresh the list, Git changes and pull requests now |
@@ -78,14 +84,15 @@ For a compact picker, use **tmux prefix + a** or `pimux --fzf`. It lists every
 agent, whichever dashboard owns it, in a popup 40% wide and 30% high (set
 `@pimux-width` and `@pimux-height` to change it). It uses fzf 0.74+ and `tput`
 when installed; otherwise a built-in picker opens in the same popup. Type to
-filter, `up`/`down` to move, `Enter` to jump or resume, `Ctrl-O` for a shell,
-`Ctrl-R` to rename the session. Creating, stopping and removing from the list
-need fzf; use the dashboard instead.
+filter, `up`/`down` to move, `Enter` to jump or resume, `Ctrl-N` to create a
+session (named as in the dashboard), `Ctrl-O` for a shell, `Ctrl-R` to rename
+the session. Stopping and removing from the list need fzf; use the dashboard
+instead.
 
 ## Named dashboards
 
 `pimux --name foo` opens a separate dashboard in tmux session `foo@pimux`.
-Sessions created from it (Enter, `Ctrl-N`, or `pimux --name foo new fix-auth`)
+Sessions created from it (Enter, `Ctrl-N`, or `pimux --name foo new fix-auth@`)
 belong to it, and it lists only those. The owner is kept in tmux and in
 `sessions.json`, so it survives stopping, resuming and tmux restarts.
 The plain `pimux` dashboard still lists everything, including manual Pi

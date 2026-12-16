@@ -541,8 +541,12 @@ func (m *dashboardModel) view() []string {
 	// The shortcuts take the hint's place below the input, as in claude agents.
 	switch {
 	case d.help && d.prompt == noPrompt:
+		width := 0
 		for _, k := range dashboardKeys {
-			bottom = append(bottom, "  "+boldStyle.render(fmt.Sprintf("%-7s", k[0]))+" "+dimStyle.render(k[1]))
+			width = max(width, len(k[0]))
+		}
+		for _, k := range dashboardKeys {
+			bottom = append(bottom, "  "+boldStyle.render(fmt.Sprintf("%-*s", width, k[0]))+" "+dimStyle.render(k[1]))
 		}
 	case d.status != "" && d.prompt == noPrompt:
 		bottom = append(bottom, "  "+okStyle.render(d.status))

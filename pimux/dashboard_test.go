@@ -517,11 +517,11 @@ func TestDashboardTaskNameAndSearch(t *testing.T) {
 	}
 	// A name found during a discovery waits for it, as actions do.
 	d.update(d.refresh(true))
-	if d.update(nameResult{task, "fix-login"}); d.next().kind != "" || d.queue[0].action.target != "fix-login" {
+	if d.update(nameResult{task, "fix-login"}); d.next().kind != "" || d.queue[0].action.target != "fix-login@" {
 		t.Fatalf("named during discovery = %+v", d.queue[0])
 	}
 	d.update(rowsResult{rows: dashboardRows()})
-	if e := d.next(); e.kind != "new" || e.target != "fix-login" || e.prompt != task || e.log == nil {
+	if e := d.next(); e.kind != "new" || e.target != "fix-login@" || e.prompt != task || e.log == nil {
 		t.Fatalf("named = %+v", e)
 	}
 	d.update(doneResult{action: d.queue[0].action})
@@ -533,7 +533,7 @@ func TestDashboardTaskNameAndSearch(t *testing.T) {
 	}
 	// Ctrl-N names the session instead, without a task; esc goes back to the task.
 	press(d, "ctrl+u", "ctrl+n")
-	if text, ghost := d.inputLine(); d.mode != nameMode || text != "" || ghost != "new session name (name@base)" ||
+	if text, ghost := d.inputLine(); d.mode != nameMode || text != "" || ghost != "session name (no worktree), name@ or name@base (worktree)" ||
 		d.hint() != "enter create · esc back to the task" {
 		t.Fatalf("name mode = %d, %q, %q, hint %q", d.mode, text, ghost, d.hint())
 	}
@@ -1117,7 +1117,7 @@ func TestDashboardActionResults(t *testing.T) {
 	}
 	// A setup warning shows in its own words; the new session waits in the list.
 	d.update(rowsResult{rows: dashboardRows()})
-	d.update(doneResult{action: effect{kind: "new", target: "fix"}, result: closeWithWarning,
+	d.update(doneResult{action: effect{kind: "new", target: "fix@"}, result: closeWithWarning,
 		output: "hook says hi\npimux: worktree setup hook failed; continuing with /repo/.worktrees/fix\n"})
 	want = []note{{cautionTone, "⚠ created fix with a warning"}, {plainTone, "worktree setup hook failed; continuing with /repo/.worktrees/fix"},
 		{detailTone, "hook says hi"}}
@@ -1332,7 +1332,7 @@ func TestDashboardQueue(t *testing.T) {
 	}
 	d.update(nameResult{"fix the login", "fix-login"})
 	created := d.next()
-	if created.kind != "new" || created.target != "fix-login" || created.log == nil || d.next().kind != "" ||
+	if created.kind != "new" || created.target != "fix-login@" || created.log == nil || d.next().kind != "" ||
 		status("new:1") != "fix-login|creating…|fix the login" {
 		t.Fatalf("creating = %+v, %q", created, status("new:1"))
 	}
@@ -1897,5 +1897,76 @@ func TestDashboardCursor(t *testing.T) {
 	press(d, "left", "delete")
 	if d.input != "y" || d.cursor != 1 {
 		t.Fatalf("answer = %q at %d", d.input, d.cursor)
+	}
+}
+
+func TestDashboardAltEnterStartsWithoutAWorktree(t *testing.T) {
+	d := loadedDashboard()
+	// On an empty input it does nothing.
+	if e := press(d, "alt+enter"); e.kind != "" || len(d.queue) != 0 {
+		t.Fatalf("alt-enter with no task = %+v, queue %+v", e, d.queue)
+	}
+	// Typing a task offers both.
+	typeText(d, "take notes")
+	if d.hint() != "enter worktree · alt-enter no worktree" {
+		t.Fatalf("task hint = %q", d.hint())
+	}
+	// A task is named as for enter, but its session gets no worktree.
+	if press(d, "alt+enter"); d.input != "" || len(d.queue) != 1 ||
+		!reflect.DeepEqual(d.queue[0].action, effect{kind: "new", prompt: "take notes", noWorktree: true}) {
+		t.Fatalf("alt-enter with a task = %+v", d.queue)
+	}
+	if e := d.next(); !reflect.DeepEqual(e, effect{kind: "autoname", target: "take notes", noWorktree: true}) {
+		t.Fatalf("naming = %+v", e)
+	}
+	d.update(nameResult{"take notes", "notes"})
+	e := d.next()
+	if e.kind != "new" || e.target != "notes" || e.prompt != "take notes" {
+		t.Fatalf("named = %+v", e)
+	}
+	if title, _, _ := d.progress(); title != "creating notes (no worktree)" {
+		t.Fatalf("progress = %q", title)
+	}
+	if rows := d.listed(); rows[1].Name != "notes" {
+		t.Fatalf("pending row = %+v", rows[1])
+	}
+	d.update(doneResult{action: d.queue[0].action})
+	if d.status != "✓ created notes (no worktree)" {
+		t.Fatalf("status = %q", d.status)
+	}
+	// In a peek it is a reply's, and does nothing.
+	d.peek.open = true
+	typeText(d, "x")
+	if e := press(d, "alt+enter"); e.kind != "" || len(d.queue) != 0 || d.input != "x" {
+		t.Fatalf("alt-enter in a peek = %+v", e)
+	}
+	d.peek.open = false
+	press(d, "ctrl+u")
+	// A name says itself whether it wants a worktree; alt-enter does nothing.
+	press(d, "ctrl+n")
+	for input, hint := range map[string]string{
+		"notes":    "enter create without a worktree · esc back to the task",
+		"fix@":     "enter create a worktree from HEAD · esc back to the task",
+		"fix@main": "enter create a worktree from main · esc back to the task",
+	} {
+		press(d, "ctrl+u")
+		typeText(d, input)
+		if d.hint() != hint {
+			t.Fatalf("hint for %q = %q", input, d.hint())
+		}
+		if e := press(d, "alt+enter"); e.kind != "" || len(d.queue) != 0 || d.mode != nameMode || d.input != input {
+			t.Fatalf("alt-enter on %q = %+v, queue %+v", input, e, d.queue)
+		}
+	}
+	press(d, "ctrl+u")
+	typeText(d, "notes")
+	if press(d, "enter"); len(d.queue) != 1 || !reflect.DeepEqual(d.queue[0].action, effect{kind: "new", target: "notes"}) ||
+		d.mode != promptMode || d.label(d.queue[0].action) != "notes (no worktree)" {
+		t.Fatalf("enter with a bare name = %+v", d.queue)
+	}
+	// The help says so.
+	help := fmt.Sprint(dashboardKeys)
+	if !strings.Contains(help, "alt-enter") || !strings.Contains(help, "name (no worktree), name@ or name@base (worktree)") {
+		t.Fatalf("help = %v", dashboardKeys)
 	}
 }

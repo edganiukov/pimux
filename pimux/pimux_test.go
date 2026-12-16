@@ -479,3 +479,26 @@ func TestForgetSession(t *testing.T) {
 		t.Fatalf("optional forgetSession failed for missing entry: %v", err)
 	}
 }
+
+func TestParseSessionQuery(t *testing.T) {
+	for _, c := range []struct {
+		query, name, base string
+		worktree          bool
+	}{
+		{"notes", "notes", "", false},
+		{"fix@", "fix", "HEAD", true},
+		{"fix@main", "fix", "main", true},
+		{"fix@origin/main", "fix", "origin/main", true},
+		{"", "", "", false},
+	} {
+		name, base, worktree := parseSessionQuery(c.query)
+		if name != c.name || base != c.base || worktree != c.worktree {
+			t.Errorf("parseSessionQuery(%q) = %q, %q, %v", c.query, name, base, worktree)
+		}
+		if c.base == "" || c.base == "HEAD" {
+			if query := sessionQuery(c.name, c.worktree); query != c.query {
+				t.Errorf("sessionQuery(%q, %v) = %q", c.name, c.worktree, query)
+			}
+		}
+	}
+}

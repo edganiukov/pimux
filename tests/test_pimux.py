@@ -345,7 +345,7 @@ sys.exit(130)
         return self.run_script("pimux-action.sh", answer, args=(action, str(target)), **kwargs)
 
     def create_task(self):
-        result = self.run_script("pimux-new.sh", "task")
+        result = self.run_script("pimux-new.sh", "task@")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait_for_pi()
         return self.tmux("list-panes", "-t", "=task", "-F", "#{pane_id}")
@@ -380,7 +380,7 @@ sys.exit(130)
         self.git("checkout", "-qb", "source")
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.com",
                  "commit", "-qm", "source commit", "--allow-empty")
-        result = self.run_script("pimux-new.sh", "task-1", cwd=nested)
+        result = self.run_script("pimux-new.sh", "task-1@", cwd=nested)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.git("branch", "--show-current", cwd=self.worktree("task-1")), "task-1")
         self.assertEqual(self.git("rev-parse", "task-1"), self.git("rev-parse", "source"))
@@ -423,7 +423,7 @@ sys.exit(130)
         return Path(repo or self.repo, ".git", "info", "exclude")
 
     def test_worktrees_live_inside_the_repository_and_are_excluded(self):
-        result = self.run_script("pimux-new.sh", "task")
+        result = self.run_script("pimux-new.sh", "task@")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.worktree("task"), self.repo / ".worktrees" / "task")
         self.assertTrue((self.worktree("task") / ".git").exists())
@@ -435,7 +435,7 @@ sys.exit(130)
         self.assertEqual(self.exclude_file().read_text().count("/.worktrees/"), 1)
 
         # A second session finds the pattern already there.
-        result = self.run_script("pimux-new.sh", "other")
+        result = self.run_script("pimux-new.sh", "other@")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.exclude_file().read_text().count("/.worktrees/"), 1)
         self.assertNotIn("excluded", result.stdout)
@@ -443,7 +443,7 @@ sys.exit(130)
 
     def test_exclude_keeps_existing_patterns(self):
         self.exclude_file().write_text("# custom\nbuild/")  # no trailing newline
-        result = self.run_script("pimux-new.sh", "task")
+        result = self.run_script("pimux-new.sh", "task@")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.exclude_file().read_text().splitlines(),
                          ["# custom", "build/", "/.worktrees/"])
@@ -451,7 +451,7 @@ sys.exit(130)
     def test_exclude_from_a_linked_worktree_lands_in_the_main_repository(self):
         linked = self.root / "linked"
         self.git("worktree", "add", "-qb", "source", str(linked))
-        result = self.run_script("pimux-new.sh", "task", cwd=linked)
+        result = self.run_script("pimux-new.sh", "task@", cwd=linked)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.worktree("task"), self.repo / ".worktrees" / "task")
         self.assertIn("/.worktrees/", self.exclude_file().read_text())
@@ -470,7 +470,7 @@ sys.exit(130)
                          ["switch-client", "-t", "=task"])
 
     def test_create_outside_tmux_leaves_the_client_alone(self):
-        result = self.run_script("pimux-new.sh", args=("task",), TMUX="", TMUX_PANE="")
+        result = self.run_script("pimux-new.sh", args=("task@",), TMUX="", TMUX_PANE="")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.root / "switch.json").exists())
         self.assertEqual(self.tmux("list-sessions", "-F", "#{session_name}").split("\n"),
@@ -484,7 +484,7 @@ sys.exit(130)
         tmp.mkdir()
         socket = tmp / f"tmux-{os.getuid()}" / "default"
         self.addCleanup(self.stop_tmux, str(socket))
-        result = self.run_script("pimux-new.sh", args=("task",), TMUX="", TMUX_PANE="", TMUX_TMPDIR=str(tmp))
+        result = self.run_script("pimux-new.sh", args=("task@",), TMUX="", TMUX_PANE="", TMUX_TMPDIR=str(tmp))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait_for_pi()
         self.assertTrue((self.root / ".pi/agent/extensions/pimux/index.ts").is_file())
@@ -506,25 +506,28 @@ sys.exit(130)
     def test_create_from_linked_worktree_uses_same_parent(self):
         linked = self.root / "linked"
         self.git("worktree", "add", "-qb", "source", str(linked))
-        result = self.run_script("pimux-new.sh", "task", cwd=linked)
+        result = self.run_script("pimux-new.sh", "task@", cwd=linked)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.worktree("task") / ".git").is_file())
 
     def test_invalid_names_do_not_mutate(self):
-        for name in ("", "bad name", "../escape", "topic/task", "-option", "a.b", "a:b", "$(touch bad)", "HEAD"):
-            with self.subTest(name=name):
-                result = self.run_script("pimux-new.sh", name)
+        # HEAD is a valid session name, but not a branch's.
+        names = ("", "bad name", "../escape", "topic/task", "-option", "a.b", "a:b", "$(touch bad)")
+        for query in (*names, *(name + "@" for name in names), "HEAD@"):
+            with self.subTest(query=query):
+                result = self.run_script("pimux-new.sh", query)
                 self.assertNotEqual(result.returncode, 0, result.stderr)
                 self.assert_unchanged()
+                self.assertFalse((self.root / "pi.json").exists())
 
     def test_non_repository_does_not_mutate(self):
-        result = self.run_script("pimux-new.sh", "task", cwd=self.root)
+        result = self.run_script("pimux-new.sh", "task@", cwd=self.root)
         self.assertNotEqual(result.returncode, 0)
         self.assert_unchanged()
 
     def test_existing_branch_is_not_reused(self):
         self.git("branch", "task")
-        result = self.run_script("pimux-new.sh", "task")
+        result = self.run_script("pimux-new.sh", "task@")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.worktree("task").exists())
         self.assertFalse((self.root / "pi.json").exists())
@@ -534,7 +537,7 @@ sys.exit(130)
         self.worktree("task").mkdir(parents=True)
         marker = self.worktree("task") / "keep"
         marker.write_text("keep")
-        result = self.run_script("pimux-new.sh", "task")
+        result = self.run_script("pimux-new.sh", "task@")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(marker.read_text(), "keep")
         self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main")
@@ -542,22 +545,104 @@ sys.exit(130)
     def test_dangling_symlink_is_not_overwritten(self):
         self.worktree("task").parent.mkdir()
         self.worktree("task").symlink_to(self.root / "missing")
-        result = self.run_script("pimux-new.sh", "task")
+        result = self.run_script("pimux-new.sh", "task@")
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(self.worktree("task").is_symlink())
         self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main")
 
     def test_tmux_name_prefix_is_not_a_collision(self):
         self.tmux("new-session", "-d", "-s", "task-long", "sleep", "600")
-        result = self.run_script("pimux-new.sh", "task")
+        result = self.run_script("pimux-new.sh", "task@")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.worktree("task").exists())
         self.wait_for_pi()
 
     def test_existing_tmux_session_is_not_reused(self):
-        result = self.run_script("pimux-new.sh", "origin")
+        result = self.run_script("pimux-new.sh", "origin@")
         self.assertNotEqual(result.returncode, 0)
         self.assert_unchanged()
+
+    def assert_no_worktree(self):
+        self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main")
+        self.assertEqual(self.git("worktree", "list", "--porcelain").count("worktree "), 1)
+        self.assertFalse((self.repo / ".worktrees").exists())
+
+    def test_a_bare_name_starts_pi_in_the_main_checkout_without_a_worktree(self):
+        nested = self.repo / "nested"
+        nested.mkdir()
+        linked = self.root / "linked"
+        self.git("worktree", "add", "-qb", "source", str(linked))
+        for cwd, name, pi_id in ((nested, "notes", self.first_id), (linked, "more", self.second_id)):
+            with self.subTest(cwd=cwd):
+                (self.root / "next-id").write_text(pi_id)
+                (self.root / "pi.json").unlink(missing_ok=True)
+                result = self.run_script("pimux-new.sh", args=(name,), cwd=cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("(no worktree)", result.stdout)
+                self.assertEqual(self.wait_for_pi(), {"args": ["--name", name], "cwd": str(self.repo)})
+                self.assertEqual(self.switched(), ["switch-client", "-t", "=" + name])
+                self.assertEqual(self.tmux("display-message", "-p", "-t", "=" + name + ":", "#{pane_current_path}"),
+                                 str(self.repo))
+                self.assertEqual(self.tmux("show-option", "-qv", "-t", "=" + name + ":", "@pimux_workspace"), "")
+                entry = self.registered()["pi:" + pi_id]
+                self.assertEqual({key: entry.get(key) for key in ("path", "main", "manual", "pi_name", "tmux_name", "owner")},
+                                 {"path": str(self.repo), "main": str(self.repo), "manual": True, "pi_name": name,
+                                  "tmux_name": name, "owner": None})
+        self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main\nsource")
+        self.assertEqual(self.git("worktree", "list", "--porcelain").count("worktree "), 2)
+        self.assertFalse((self.repo / ".worktrees").exists())
+        # Two sessions in one checkout stay two rows, by Pi ID.
+        panes = {self.tmux("list-panes", "-t", "=" + name, "-F", "#{pane_id}") for name in ("notes", "more")}
+        self.assertCountEqual(self.listed_ids(), panes)
+
+    def test_a_bare_name_works_outside_git(self):
+        plain = self.root / "plain dir"
+        plain.mkdir()
+        result = self.run_script("pimux-new.sh", args=("notes",), cwd=plain)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.wait_for_pi(), {"args": ["--name", "notes"], "cwd": str(plain)})
+        entry = self.registered()["pi:" + self.first_id]
+        self.assertEqual((entry["path"], entry["main"], entry["manual"]), (str(plain), str(plain), True))
+
+    def test_a_bare_name_refuses_a_taken_name(self):
+        result = self.run_script("pimux-new.sh", args=("origin",))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("tmux session already exists: origin", result.stderr)
+        self.assert_unchanged()
+        self.assertFalse((self.root / "pi.json").exists())
+        # A stopped session would take its name back on resume.
+        result = self.run_script("pimux-new.sh", args=("notes",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_for_pi()
+        self.tmux("kill-session", "-t", "=notes")
+        (self.root / "pi.json").unlink()
+        result = self.run_script("pimux-new.sh", args=("notes",))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("a saved session already uses the tmux name notes", result.stderr)
+        self.assertFalse((self.root / "pi.json").exists())
+
+    def test_a_session_without_a_worktree_is_forgotten_and_its_files_kept(self):
+        (self.repo / "keep").write_text("keep")
+        result = self.run_script("pimux-new.sh", args=("notes",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_for_pi()
+        pane = self.tmux("list-panes", "-t", "=notes", "-F", "#{pane_id}")
+        self.tmux("set-option", "-p", "-t", pane, "@agent_state", "done")
+        result = self.action("remove", pane, "y")
+        self.assertEqual(result.returncode, 130, result.stderr)
+        self.assertEqual(self.registered(), {})
+        self.assertNotIn("notes", self.tmux("list-sessions", "-F", "#{session_name}").split())
+        self.assertEqual((self.repo / "keep").read_text(), "keep")
+        self.assert_no_worktree()
+        self.assertEqual(self.listed_ids(), [])
+
+    def test_list_ctrl_n_takes_a_bare_name(self):
+        result = self.run_script("pimux-list.sh", "notes", KEY="ctrl-n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--ghost=name (no worktree), name@ or name@base (worktree)",
+                      json.loads((self.root / "name-fzf.json").read_text()))
+        self.assertEqual(self.wait_for_pi(), {"args": ["--name", "notes"], "cwd": str(self.repo)})
+        self.assert_no_worktree()
 
     def write_hook(self, body, executable=True):
         hook = self.repo / ".pi" / "worktree-setup"
@@ -573,7 +658,7 @@ sys.exit(130)
         # From a linked worktree too: the hook and its argument use the main worktree.
         linked = self.root / "linked"
         self.git("worktree", "add", "-qb", "source", str(linked))
-        result = self.run_script("pimux-new.sh", "task", cwd=linked)
+        result = self.run_script("pimux-new.sh", "task@", cwd=linked)
         self.assertEqual(result.returncode, 0, result.stderr)
         workspace = self.worktree("task")
         self.assertEqual((workspace / "hook-ran").read_text().splitlines(), [str(workspace), str(self.repo)])
@@ -584,14 +669,14 @@ sys.exit(130)
     def test_setup_hook_preserves_stdin_and_shebangless_bash_support(self):
         hook = self.write_hook("")
         hook.write_text('read -r answer\nprintf "%s\\n%s\\n" "$answer" "$1" > hook-input\n')
-        result = self.run_script("pimux-new.sh", "task")
+        result = self.run_script("pimux-new.sh", "task@")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.worktree("task") / "hook-input").read_text().splitlines(),
-                         ["task", str(self.repo)])
+                         ["task@", str(self.repo)])
 
     def test_setup_hook_failure_keeps_worktree_and_is_reported(self):
         self.write_hook("echo 'npm install exploded' >&2; exit 1\n")
-        result = self.run_script("pimux-new.sh", "task")
+        result = self.run_script("pimux-new.sh", "task@")
         self.assertEqual(result.returncode, 2)
         self.assertIn("npm install exploded", result.stderr)
         self.assertIn("setup hook failed", result.stderr)
@@ -605,7 +690,7 @@ sys.exit(130)
         # You already switched to the new session, so the popup must not
         # reappear over it: show the message, then close (exit 0).
         self.write_hook("exit 1\n")
-        result = self.run_script("pimux-list.sh", "task", KEY="ctrl-n", KEY_ONCE="1")
+        result = self.run_script("pimux-list.sh", "task@", KEY="ctrl-n", KEY_ONCE="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / "picker-count").read_text(), "1")
         self.assertTrue(self.worktree("task").exists())
@@ -614,12 +699,12 @@ sys.exit(130)
 
     def test_non_executable_or_missing_hook_is_ignored(self):
         self.write_hook("touch hook-ran\n", executable=False)
-        result = self.run_script("pimux-new.sh", "task")
+        result = self.run_script("pimux-new.sh", "task@")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.worktree("task") / "hook-ran").exists())
 
     def test_tmux_creation_failure_rolls_back_worktree_and_branch(self):
-        result = self.run_script("pimux-new.sh", "task", FAIL_NEW="1")
+        result = self.run_script("pimux-new.sh", "task@", FAIL_NEW="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.worktree("task").exists())
         self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main")
@@ -628,7 +713,7 @@ sys.exit(130)
     def test_creation_rollback_keeps_a_workspace_used_by_a_setup_hook(self):
         self.write_hook('pane=$(tmux new-window -d -P -F "#{pane_id}" -c "$PWD" sleep 600)\n'
                         'tmux set-option -p -t "$pane" @agent_name pi\n')
-        result = self.run_script("pimux-new.sh", "task", FAIL_NEW="1")
+        result = self.run_script("pimux-new.sh", "task@", FAIL_NEW="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(self.worktree("task").exists())
         self.assertIn("task", self.git("branch", "--format=%(refname:short)"))
@@ -919,7 +1004,7 @@ from pathlib import Path
 Path(os.environ["TEST_DIR"], "hook-context.json").write_text(json.dumps({"cwd": os.getcwd(), "pwd": os.environ["PWD"]}))
 ''')
         hook.chmod(0o755)
-        result = self.run_script("pimux-new.sh", "plain")
+        result = self.run_script("pimux-new.sh", "plain@")
         self.assertEqual(result.returncode, 0, result.stderr)
         context = json.loads((self.root / "hook-context.json").read_text())
         self.assertEqual(context, {"cwd": str(self.worktree("plain")), "pwd": str(self.worktree("plain"))})
@@ -949,14 +1034,14 @@ Path(os.environ["TEST_DIR"], "hook-context.json").write_text(json.dumps({"cwd": 
         self.assertEqual(self.tmux("display-message", "-p", "#{pane_id}"), pi_pane)
 
     def test_empty_list_can_create(self):
-        result = self.run_script("pimux-list.sh", "task", KEY="ctrl-n")
+        result = self.run_script("pimux-list.sh", "task@", KEY="ctrl-n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / "rows").read_text(), "")
         self.assertTrue(self.worktree("task").exists())
 
     def test_ctrl_n_ignores_the_selected_row(self):
         pane = self.create_task()
-        result = self.run_script("pimux-list.sh", "another", PICK=pane, KEY="ctrl-n")
+        result = self.run_script("pimux-list.sh", "another@", PICK=pane, KEY="ctrl-n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.worktree("another").exists())
         self.assertTrue(self.worktree("task").exists())
@@ -968,7 +1053,7 @@ Path(os.environ["TEST_DIR"], "hook-context.json").write_text(json.dumps({"cwd": 
         self.assert_unchanged()
 
     def test_name_prompt_uses_escape_to_cancel(self):
-        result = self.run_script("pimux-new.sh", "unfinished", NEW_CANCEL="1")
+        result = self.run_script("pimux-new.sh", "unfinished@", NEW_CANCEL="1")
         self.assertEqual(result.returncode, 130, result.stderr)
         args = json.loads((self.root / "name-fzf.json").read_text())
         self.assertIn("--footer=enter create | esc back", args)
@@ -1895,7 +1980,7 @@ fi
                          "#{session_name}|#{@agent_session}|#{@pimux_workspace}|#{@pimux_owner}|#{@pimux_rename}")
 
     def test_rename_live_managed_session_through_the_extension(self):
-        result = self.pimux("--name", "foo", "new", "task")
+        result = self.pimux("--name", "foo", "new", "task@")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait_for_pi()
         pane = self.tmux("list-panes", "-t", "=task", "-F", "#{pane_id}")
@@ -2119,7 +2204,7 @@ fi
     def test_action_output_streams_to_the_screen(self):
         # git's "Preparing worktree" progress goes to stderr; it must reach the
         # terminal live, not be swallowed into the error capture.
-        result = self.run_script("pimux-list.sh", "task", KEY="ctrl-n")
+        result = self.run_script("pimux-list.sh", "task@", KEY="ctrl-n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Preparing worktree", result.stderr)
         self.assertEqual(list(self.root.glob("pimux-errors.*")), [], "capture file leaked")
@@ -2376,11 +2461,11 @@ sys.exit(130)
                 if value:
                     self.tmux("set-option", "-g", "@pimux-worktree", value)
                 name = f"task-{value}"
-                result = self.run_script("pimux-new.sh", name, CLOVE_MANAGED="1")
+                result = self.run_script("pimux-new.sh", name + "@", CLOVE_MANAGED="1")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(self.worktree(name).is_dir())
         self.tmux("set-option", "-g", "@pimux-worktree", "clvoe")
-        result = self.run_script("pimux-new.sh", "typo", CLOVE_MANAGED="1")
+        result = self.run_script("pimux-new.sh", "typo@", CLOVE_MANAGED="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unknown @pimux-worktree", result.stderr)
         self.assertFalse(self.worktree("typo").exists())
@@ -2393,7 +2478,7 @@ sys.exit(130)
         hook.write_text("#!/bin/sh\ntouch hook-ran\n")
         hook.chmod(0o755)
         head = self.git("rev-parse", "HEAD")
-        result = self.run_script("pimux-new.sh", "task", CLOVE_MANAGED="1")
+        result = self.run_script("pimux-new.sh", "task@", CLOVE_MANAGED="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         clone = self.root / "clones" / "task" / self.repo.name
         self.assertEqual(self.wait_for_pi(), {"args": ["--name", "task"], "cwd": str(clone)})
@@ -2404,7 +2489,7 @@ sys.exit(130)
 
     def switched_clone(self):
         self.tmux("set-option", "-g", "@pimux-worktree", "clove")
-        result = self.run_script("pimux-new.sh", "task", CLOVE_MANAGED="1", CLOVE_ROOT=str(self.repo / ".worktrees"))
+        result = self.run_script("pimux-new.sh", "task@", CLOVE_MANAGED="1", CLOVE_ROOT=str(self.repo / ".worktrees"))
         self.assertEqual(result.returncode, 0, result.stderr)
         clone = self.worktree("task") / self.repo.name
         self.assertEqual(self.wait_for_pi()["cwd"], str(clone))
@@ -2536,7 +2621,7 @@ printf '\\nctrl-d\\n'
 
     def test_stopped_clone_with_ignored_deps_is_removed_through_clove(self):
         self.tmux("set-option", "-g", "@pimux-worktree", "clove")
-        result = self.run_script("pimux-new.sh", "task", CLOVE_MANAGED="1")
+        result = self.run_script("pimux-new.sh", "task@", CLOVE_MANAGED="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait_for_pi()
         self.tmux("kill-pane", "-t", self.tmux("list-panes", "-t", "=task", "-F", "#{pane_id}"))
@@ -3037,7 +3122,7 @@ sys.exit(1)
 
     def test_force_remove_through_clove(self):
         self.tmux("set-option", "-g", "@pimux-worktree", "clove")
-        result = self.run_script("pimux-new.sh", "task", CLOVE_MANAGED="1")
+        result = self.run_script("pimux-new.sh", "task@", CLOVE_MANAGED="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait_for_pi()
         pane = self.tmux("list-panes", "-t", "=task", "-F", "#{pane_id}")
@@ -3329,12 +3414,12 @@ time.sleep(600)
         # Ctrl-N names the session instead of describing a task; a refused
         # name fails in a short block above the input.
         self.keys(dashboard, "C-n")
-        self.wait_until(lambda: "❯ new session name (name@base)" in self.screen(dashboard), "name mode did not start")
+        self.wait_until(lambda: "❯ session name (no worktree), name@ or name@base (worktree)" in self.screen(dashboard), "name mode did not start")
         self.assertIn("  enter create · esc back to the task", self.screen(dashboard))
         self.keys(dashboard, "bad.name", "Enter")
         self.wait_until(lambda: "✗ Could not create bad.name" in self.screen(dashboard), "failure did not show")
         self.assertIn("  use letters, digits, _ or -, starting with a letter or digit\n", self.screen(dashboard))
-        self.keys(dashboard, "Enter", "C-n", "fresh", "Enter")
+        self.keys(dashboard, "Enter", "C-n", "fresh@", "Enter")
         self.assertEqual(self.wait_for_pi(), {"args": ["--name", "fresh"], "cwd": str(self.worktree("fresh"))})
         self.wait_until(lambda: "✓ created fresh" in self.screen(dashboard), "no status line after creation")
         self.assertIn("❯ describe a task for a new session", self.screen(dashboard))
@@ -3393,7 +3478,7 @@ time.sleep(600)
         self.wait_until(lambda: "  from the editor" in self.screen(dashboard), "the editor's text did not come back")
         screen = self.screen(dashboard)
         self.assertTrue(screen.startswith("▀▀█   Pi v1.2.3\n"), screen)
-        self.assertRegex(screen, "❯ fix the login\n  and the logout\n  from the editor *\n" + "─" * 80 + "\n  \\? for shortcuts\n*$")
+        self.assertRegex(screen, "❯ fix the login\n  and the logout\n  from the editor *\n" + "─" * 80 + "\n  enter worktree · alt-enter no worktree\n*$")
         args = (self.root / "editor.args").read_text().splitlines()
         self.assertEqual(args[0], "-f")
         self.assertFalse(Path(args[1]).exists())
@@ -3467,14 +3552,14 @@ time.sleep(600)
         # A slow setup hook: the action runs in the background, under the list.
         self.write_hook('echo "installing deps"; while [ ! -e "$1/../go" ]; do sleep 0.1; done\n')
         dashboard = self.open_dashboard()
-        self.keys(dashboard, "C-n", "slow", "Enter")
+        self.keys(dashboard, "C-n", "slow@", "Enter")
         self.wait_until(lambda: "creating slow · installing deps" in self.screen(dashboard), "no progress line")
         screen = self.screen(dashboard)
         self.assertTrue(screen.startswith("▀▀█   Pi v1.2.3\n"), screen)
         self.assertRegex(screen, r"    Working\n  [❯ ] [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] slow +creating…\n")
         # The dashboard still takes keys: the shortcuts open and close.
         self.keys(dashboard, "?")
-        self.wait_until(lambda: "ctrl-c  quit the dashboard" in self.screen(dashboard), "shortcuts did not open")
+        self.wait_until(lambda: "ctrl-c    quit the dashboard" in self.screen(dashboard), "shortcuts did not open")
         self.keys(dashboard, "Escape")
         # Ctrl-C asks first while an action runs.
         self.keys(dashboard, "C-c")
@@ -3508,9 +3593,9 @@ time.sleep(600)
     def test_dashboard_failure_does_not_stop_the_queue(self):
         self.write_hook('while [ ! -e "$1/../go" ]; do sleep 0.1; done\n')
         dashboard = self.open_dashboard()
-        self.keys(dashboard, "C-n", "first", "Enter")
+        self.keys(dashboard, "C-n", "first@", "Enter")
         self.wait_until(lambda: "creating first" in self.screen(dashboard), "the first did not start")
-        self.keys(dashboard, "C-n", "bad.name", "Enter", "C-n", "good", "Enter")
+        self.keys(dashboard, "C-n", "bad.name", "Enter", "C-n", "good@", "Enter")
         self.wait_until(lambda: "+2 queued" in self.screen(dashboard), "the others did not queue")
         (self.repo.parent / "go").touch()
         # The refused name fails, and the next one is created behind its failure.
@@ -3530,7 +3615,7 @@ time.sleep(600)
         self.write_hook('if read -r line; then echo "read $line"; else echo eof; fi > stdin\n'
                         'if (: </dev/tty) 2>/dev/null; then echo tty; else echo no-tty; fi >> stdin\n')
         dashboard = self.open_dashboard()
-        self.keys(dashboard, "C-n", "task", "Enter")
+        self.keys(dashboard, "C-n", "task@", "Enter")
         self.wait_until(lambda: "✓ created task" in self.screen(dashboard), "creation did not finish")
         self.assertEqual((self.worktree("task") / "stdin").read_text().split(), ["eof", "no-tty"])
 
@@ -3665,7 +3750,7 @@ time.sleep(600)
             for n, (name, head) in enumerate(pulls.items(), 1)]))
         # A running agent, and another project reached through a pane, with a
         # merged workspace of its own.
-        result = self.run_script("pimux-new.sh", "running")
+        result = self.run_script("pimux-new.sh", "running@")
         self.assertEqual(result.returncode, 0, result.stderr)
         other = self.root / "other"
         other.mkdir()
@@ -4422,18 +4507,18 @@ echo y
         dashboard = self.open_named("foo")
         # Reopening reuses it.
         self.assertEqual(self.open_named("foo"), dashboard)
-        self.keys(dashboard, "C-n", "fresh", "Enter")
+        self.keys(dashboard, "C-n", "fresh@", "Enter")
         self.assertEqual(self.wait_for_pi()["args"], ["--name", "fresh"])
         (self.root / "pi.json").unlink()
         self.assertEqual(self.tmux("show-option", "-qv", "-t", "=fresh:", "@pimux_owner"), "foo")
         (self.root / "next-id").write_text(self.second_id)
-        result = self.pimux("--name", "foo", "new", "other")
+        result = self.pimux("--name", "foo", "new", "other@")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait_for_pi()
         (self.root / "pi.json").unlink()
         self.assertEqual(self.tmux("show-option", "-qv", "-t", "=other:", "@pimux_owner"), "foo")
         self.assertEqual(self.registered()["pi:" + self.second_id]["owner"], "foo")
-        result = self.pimux("new", "plain")
+        result = self.pimux("new", "plain@")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait_for_pi()
         self.assertEqual(self.tmux("show-option", "-qv", "-t", "=plain:", "@pimux_owner"), "")
@@ -4453,7 +4538,7 @@ echo y
 
     def test_left_key_goes_to_the_owner_dashboard_or_offers_the_running_ones(self):
         named = self.open_named("foo")
-        result = self.pimux("--name", "foo", "new", "task")
+        result = self.pimux("--name", "foo", "new", "task@")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait_for_pi()
         pane = self.tmux("list-panes", "-t", "=task", "-F", "#{pane_id}")
@@ -4525,7 +4610,7 @@ echo y
         return pane
 
     def test_pickers_without_fzf_run_built_in_in_the_same_popup(self):
-        result = self.pimux("--name", "foo", "new", "task")
+        result = self.pimux("--name", "foo", "new", "task@")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait_for_pi()
         pane = self.tmux("list-panes", "-t", "=task", "-F", "#{pane_id}")
@@ -4543,7 +4628,7 @@ echo y
         screen = self.screen(picker)
         self.assertTrue(screen.startswith("pimux >"), screen)
         self.assertRegex(screen, r"1/1\n─+\n▌ ◆ task @foo +0\.0   repo with 'qu… blocked\n")
-        self.assertTrue(screen.endswith("\n  enter jump/resume | ctrl-o shell | ctrl-r rename | esc close"), screen)
+        self.assertTrue(screen.endswith("\n  enter jump/resume | ctrl-n new | ctrl-o shell | ctrl-r rename | esc close"), screen)
         self.keys(picker, "zz")
         self.wait_until(lambda: "0/1" in self.screen(picker), "the filter did not apply")
         self.keys(picker, "BSpace", "BSpace", "TAS")
@@ -4586,8 +4671,44 @@ echo y
         self.keys(picker, "C-j", "Enter")
         self.wait_until(lambda: self.switched() == ["switch-client", "-t", named], "enter did not open the dashboard")
 
+    def test_named_dashboard_owns_and_lists_a_session_without_a_worktree(self):
+        dashboard = self.open_named("foo")
+        result = self.pimux("--name", "foo", "new", "notes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.wait_for_pi(), {"args": ["--name", "notes"], "cwd": str(self.repo)})
+        self.assertEqual(self.tmux("show-option", "-qv", "-t", "=notes:", "@pimux_owner"), "foo")
+        entry = self.registered()["pi:" + self.first_id]
+        self.assertEqual((entry["owner"], entry["manual"], entry["path"]), ("foo", True, str(self.repo)))
+        self.assertFalse((self.repo / ".worktrees").exists())
+        self.until_refreshed(dashboard, lambda: "▢ notes" in self.screen(dashboard), "the session is not listed")
+        # Alt-Enter on a task starts one too, named for the task.
+        (self.root / "pi.json").unlink()
+        (self.root / "naming-reply").write_text("jot ideas")
+        self.keys(dashboard, "jot down ideas")
+        self.wait_until(lambda: "enter worktree · alt-enter no worktree" in self.screen(dashboard), "no hint for the task")
+        self.keys(dashboard, "M-Enter")
+        self.assertEqual(self.wait_for_pi(), {"args": ["--name", "jot-ideas", "--", "jot down ideas"], "cwd": str(self.repo)})
+        self.wait_until(lambda: "✓ created jot-ideas (no worktree)" in self.screen(dashboard), "no status line")
+        self.assertEqual(self.tmux("show-option", "-qv", "-t", "=jot-ideas:", "@pimux_owner"), "foo")
+        self.assertFalse((self.repo / ".worktrees").exists())
+        self.until_refreshed(dashboard, lambda: "▢ jot-ideas" in self.screen(dashboard), "the task's session is not listed")
+
+    def test_built_in_picker_ctrl_n_asks_for_a_name(self):
+        path = self.without_fzf()
+        for query, cwd in (("notes", self.repo), ("task@", self.worktree("task"))):
+            with self.subTest(query=query):
+                (self.root / "pi.json").unlink(missing_ok=True)
+                picker = self.picker_pane(path, "list")
+                self.wait_until(lambda: "ctrl-n new" in self.screen(picker), self.screen(picker))
+                self.keys(picker, "C-n")
+                self.wait_until(lambda: "Session name >" in self.screen(picker), self.screen(picker))
+                self.assertIn("name (no worktree), name@ or name@base (worktree)", self.screen(picker))
+                self.keys(picker, query, "Enter")
+                self.assertEqual(self.wait_for_pi()["cwd"], str(cwd))
+        self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main\ntask")
+
     def test_resume_restores_the_owner(self):
-        result = self.pimux("--name", "foo", "new", "task")
+        result = self.pimux("--name", "foo", "new", "task@")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait_for_pi()
         self.assertEqual(self.registered()["pi:" + self.first_id]["owner"], "foo")

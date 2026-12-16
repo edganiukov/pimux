@@ -251,6 +251,7 @@ type effect struct {
 	piID                string // the Pi session a confirmed stop may end
 	check               bool   // rows: only if the dashboard is visible
 	prompt              string // new: Pi's first message
+	noWorktree          bool   // new, autoname: a task's session gets no worktree
 	rename              string // rename: the new name
 	removal             removal
 	request             *promptRequest
@@ -466,8 +467,9 @@ var sectionNotes = [...]string{
 
 var dashboardKeys = [][2]string{
 	{"enter", "start a session on the typed task, else open the row"},
+	{"alt-enter", "the same for a task, but without a worktree"},
 	{"ctrl-g", "edit the task in $EDITOR"},
-	{"ctrl-n", "type a session name instead: name or name@base"},
+	{"ctrl-n", "type a session name instead: name (no worktree), name@ or name@base (worktree)"},
 	{"/", "search the list, from an empty input"},
 	{"ctrl-o", "shell in the agent's worktree"},
 	{"ctrl-x", "stop Pi"},
@@ -567,7 +569,7 @@ func (d *dashboard) listed() []row {
 		if j.action.kind != "new" {
 			continue
 		}
-		name, _, _ := strings.Cut(j.action.target, "@")
+		name, _, _ := parseSessionQuery(j.action.target)
 		r := row{ID: j.row(), Rank: 1, State: busy, Name: name, Status: j.label(), Title: j.action.prompt, Root: d.a.dir}
 		if name == "" {
 			r.Name, r.Status = r.Status, ""
@@ -874,7 +876,7 @@ func (d *dashboard) inputLine() (text, ghost string) {
 	case d.mode == searchMode:
 		return "/" + d.filter, ""
 	case d.mode == nameMode && d.input == "":
-		return "", "new session name (name@base)"
+		return "", "session name (no worktree), name@ or name@base (worktree)"
 	case d.input == "" && d.peek.open && d.peek.pane != "":
 		return "", "reply to " + d.peek.name + " · enter send · esc close"
 	case d.input == "" && d.peek.open:
@@ -914,8 +916,15 @@ func (d *dashboard) hint() string {
 		return d.notice
 	case d.pending != nil:
 		return "checking… · esc cancel"
+	case d.mode == nameMode && d.input != "":
+		if _, base, worktree := parseSessionQuery(d.input); worktree {
+			return "enter create a worktree from " + base + " · esc back to the task"
+		}
+		return "enter create without a worktree · esc back to the task"
 	case d.mode == nameMode:
 		return "enter create · esc back to the task"
+	case d.mode == promptMode && strings.TrimSpace(d.input) != "" && !d.peek.open:
+		return "enter worktree · alt-enter no worktree"
 	}
 	return "? for shortcuts"
 }
@@ -1195,7 +1204,10 @@ func (d *dashboard) label(e effect) string {
 		return e.name
 	}
 	if e.kind == "new" {
-		name, _, _ := strings.Cut(e.target, "@")
+		name, _, worktree := parseSessionQuery(e.target)
+		if !worktree {
+			name += " (no worktree)"
+		}
 		return name
 	}
 	if name := e.removal.name(); name != "" {
@@ -1297,7 +1309,8 @@ func (d *dashboard) update(msg any) effect {
 		}
 	case nameResult:
 		if len(d.queue) > 0 {
-			d.queue[0].action.target, d.queue[0].running = msg.name, false
+			name := sessionQuery(msg.name, !d.queue[0].action.noWorktree)
+			d.queue[0].action.target, d.queue[0].running = name, false
 		}
 	case detailsResult:
 		d.detailing = false
@@ -1437,7 +1450,7 @@ func (d *dashboard) next() effect {
 	j := &d.queue[0]
 	if j.action.kind == "new" && j.action.target == "" {
 		j.started, j.running = true, true
-		return effect{kind: "autoname", target: j.action.prompt}
+		return effect{kind: "autoname", target: j.action.prompt, noWorktree: j.action.noWorktree}
 	}
 	if d.loading {
 		return effect{}
@@ -1625,6 +1638,14 @@ func (d *dashboard) listKey(k key) effect {
 			return effect{kind: kind, target: r.ID, request: d.pending}
 		}
 		return effect{kind: kind, target: r.ID}
+	case "alt+enter":
+		// A task's new session, as for enter, but without a worktree. A
+		// name says itself whether it wants one.
+		if d.mode == promptMode && strings.TrimSpace(d.input) != "" && !d.peek.open {
+			task := d.input
+			d.input = ""
+			return effect{kind: "new", prompt: task, noWorktree: true}
+		}
 	case "shift+enter":
 		if d.mode == promptMode {
 			d.editField(key{text: "\n"})
@@ -1819,7 +1840,7 @@ func (a app) query(e effect) any {
 		r, err := a.prepareRemoval(e.target)
 		return askResult{request: e.request, kind: removePrompt, target: e.target, removal: r, err: err}
 	case "autoname":
-		return nameResult{e.target, a.autoName(e.target)}
+		return nameResult{e.target, a.autoName(e.target, !e.noWorktree)}
 	case "details":
 		return a.details(e.paths, e.fresh)
 	case "last":
@@ -1961,8 +1982,8 @@ const namingInstruction = "Reply with only a short git branch name for this task
 
 // Names a session for its task: Pi's default model suggests a name, else
 // the task's first words make one, else a generated one. Taken names get
-// -2, -3 and so on.
-func (a app) autoName(task string) string {
+// -2, -3 and so on: by a branch or worktree too, for a worktree.
+func (a app) autoName(task string, worktree bool) string {
 	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
 	defer cancel()
 	a.ctx = ctx
@@ -1970,6 +1991,9 @@ func (a app) autoName(task string) string {
 		"--no-prompt-templates", "--no-context-files", "--no-approve", "--thinking", "off", "--", namingInstruction+task)
 	main, _ := a.mainWorktree(a.dir)
 	return uniqueName(chooseName(reply, err, task), func(name string) bool {
+		if !worktree {
+			return a.plainNameTaken(name) != nil
+		}
 		_, err := os.Lstat(managedPath(main, name))
 		return a.nameTaken(name) != nil || !os.IsNotExist(err)
 	})

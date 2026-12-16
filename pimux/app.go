@@ -139,7 +139,7 @@ func (a *app) dispatch(args []string) (outcome, error) {
 	return closePopup, usage
 }
 
-var usage = errors.New("usage: pimux [--fzf | list [--rows|--refresh|--scope] | dashboards | back | new [<name>[@<base>]] | action <jump|resume|shell|stop|remove> <target> | rename <target> <new-name> | status | init], or pimux --name <dashboard> [new [<name>[@<base>]]]")
+var usage = errors.New("usage: pimux [--fzf | list [--rows|--refresh|--scope] | dashboards | back | new [<name>[@[<base>]]] | action <jump|resume|shell|stop|remove> <target> | rename <target> <new-name> | status | init], or pimux --name <dashboard> [new [<name>[@[<base>]]]]")
 
 func (a *app) command(name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(a.ctx, name, args...)
@@ -435,7 +435,16 @@ func (a *app) recordSession(w workspace, target string, created bool, before map
 		}
 		return nil
 	}
-	return reconcileRegistry(before, []workspace{w}, nil)
+	if err := reconcileRegistry(before, []workspace{w}, nil); err != nil || !created || w.Owner == "" {
+		return err
+	}
+	// Pi's startup may have saved the session before its owner was set.
+	return changeRegistry(func(registry map[string]workspace) {
+		if saved, ok := registry[w.key()]; ok && saved.Owner == "" {
+			saved.Owner = w.Owner
+			registry[w.key()] = saved
+		}
+	})
 }
 
 // Marks a session with its owner dashboard, before Pi's startup saves it.
@@ -1352,10 +1361,24 @@ func (a *app) removeConfirmed(target string, r removal, forced bool) (err error)
 	return a.run("tmux", args[:len(args)-1]...)
 }
 
+// What a new session's name prompt says it takes.
+const sessionNameGhost = "name (no worktree), name@ or name@base (worktree)"
+
 func (a *app) newSession() (outcome, error) {
-	query, err := a.prompt([]string{"--prompt=Session name > ", "--ghost=name or name@base-revision",
-		"--footer=enter create | esc back",
-		"--bind=enter:transform:if [ -n {q} ]; then echo accept-or-print-query; fi"})
+	var query string
+	var err error
+	if _, missing := exec.LookPath("fzf"); missing != nil {
+		var ok bool
+		query, ok, err = runLinePrompt(a.ctx, &linePrompt{header: "New session: " + sessionNameGhost,
+			prompt: "Session name > ", footer: "enter create | esc back"})
+		if err == nil && (!ok || query == "") {
+			err = Err
+		}
+	} else {
+		query, err = a.prompt([]string{"--prompt=Session name > ", "--ghost=" + sessionNameGhost,
+			"--footer=enter create | esc back",
+			"--bind=enter:transform:if [ -n {q} ]; then echo accept-or-print-query; fi"})
+	}
 	if errors.Is(err, Err) {
 		return backToList, nil
 	}
@@ -1560,15 +1583,35 @@ func (a *app) removeWorktree(w workspace, force bool) error {
 	return a.runGit(w.Main, append(args, w.Path)...)
 }
 
-// Creates a workspace and its session. A prompt, if any, is Pi's first message.
-func (a *app) createSession(query, prompt string) (outcome, error) {
-	// Branch names here cannot contain @, so it separates the base revision.
-	name, base, _ := strings.Cut(query, "@")
-	if base == "" {
+// Reads what is typed for a new session: name (Pi without a worktree, in
+// the project's main checkout, or the directory itself outside Git), name@
+// (a worktree and branch from HEAD) or name@base (from base). Branch names
+// here cannot contain @, so it separates the base. Only this and
+// sessionQuery know the syntax.
+func parseSessionQuery(query string) (name, base string, worktree bool) {
+	name, base, worktree = strings.Cut(query, "@")
+	if worktree && base == "" {
 		base = "HEAD"
 	}
+	return name, base, worktree
+}
+
+// What to type for a session of that name, with a worktree from HEAD or none.
+func sessionQuery(name string, worktree bool) string {
+	if worktree {
+		return name + "@"
+	}
+	return name
+}
+
+// Creates a workspace and its session. A prompt, if any, is Pi's first message.
+func (a *app) createSession(query, prompt string) (outcome, error) {
+	name, base, worktree := parseSessionQuery(query)
 	if !validName.MatchString(name) {
 		return backToList, fmt.Errorf("use letters, digits, _ or -, starting with a letter or digit")
+	}
+	if !worktree {
+		return a.createPlainSession(name, prompt)
 	}
 	for _, command := range []string{"git", "tmux", "pi"} {
 		if _, err := exec.LookPath(command); err != nil {
@@ -1610,14 +1653,7 @@ func (a *app) createSession(query, prompt string) (outcome, error) {
 	if err := a.setWorkspaceLock(w, true); err != nil {
 		return backToList, err
 	}
-	command := []string{"new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-c", w.Path, "--", "pi", "--name", name}
-	if prompt != "" {
-		// Pi reads an argument starting with @ as a file to include, even after --.
-		if strings.HasPrefix(prompt, "@") {
-			prompt = " " + prompt
-		}
-		command = append(command, "--", prompt)
-	}
+	command := piSession(name, w.Path, prompt)
 	before, _ := loadRegistry()
 	target, err := a.output("tmux", command...)
 	if err != nil {
@@ -1642,6 +1678,77 @@ func (a *app) createSession(query, prompt string) (outcome, error) {
 		return closeWithWarning, err
 	}
 	return result, nil
+}
+
+// The tmux command starting Pi in a new session of its own.
+func piSession(name, dir, prompt string) []string {
+	command := []string{"new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-c", dir, "--", "pi", "--name", name}
+	if prompt != "" {
+		// Pi reads an argument starting with @ as a file to include, even after --.
+		if strings.HasPrefix(prompt, "@") {
+			prompt = " " + prompt
+		}
+		command = append(command, "--", prompt)
+	}
+	return command
+}
+
+// The directory a session without a worktree starts in: the main checkout
+// of the current directory's repository, or outside Git the directory itself.
+func (a *app) plainDirectory() string {
+	if main, err := a.mainWorktree(a.dir); err == nil {
+		return main
+	}
+	return a.dir
+}
+
+// Starts Pi without a worktree, a manual session as if started by hand. Only
+// its tmux session and Pi take the name, so no branch need be free.
+func (a *app) createPlainSession(name, prompt string) (outcome, error) {
+	for _, command := range []string{"tmux", "pi"} {
+		if _, err := exec.LookPath(command); err != nil {
+			return backToList, fmt.Errorf("%s not found on PATH", command)
+		}
+	}
+	if err := a.plainNameTaken(name); err != nil {
+		return backToList, err
+	}
+	dir := a.plainDirectory()
+	w := workspace{Path: dir, Main: dir, PiName: name, Manual: true, Owner: a.name}
+	before, _ := loadRegistry()
+	target, err := a.output("tmux", piSession(name, dir, prompt)...)
+	if err != nil {
+		return backToList, fmt.Errorf("could not create tmux session: %s: %w", name, err)
+	}
+	fmt.Fprintf(a.out, "pimux: started %s in %s (no worktree)\n", name, dir)
+	// Pi's startup saves it, with the owner set here; this saves it if Pi
+	// published its ID first.
+	if err := a.recordSession(w, target, true, before); err != nil {
+		return closeWithWarning, err
+	}
+	if os.Getenv("TMUX") == "" {
+		return closePopup, nil
+	}
+	if err := a.switchClient("=" + name); err != nil {
+		return closeWithWarning, err
+	}
+	return closePopup, nil
+}
+
+// Why a session without a worktree cannot take a name: a tmux session has
+// it, or a saved session would take it on resume, as for a rename.
+func (a *app) plainNameTaken(name string) error {
+	if isDashboardSession(name) {
+		return fmt.Errorf("%s is the dashboard's tmux session name", name)
+	}
+	if _, err := a.output("tmux", "has-session", "-t", "="+name); err == nil {
+		return fmt.Errorf("tmux session already exists: %s", name)
+	}
+	registered, err := loadRegistry()
+	if err != nil {
+		return err
+	}
+	return renameCollision(registered, name, "", "")
 }
 
 // Why a new session cannot take a name: its tmux session or branch exists.
@@ -2118,9 +2225,9 @@ func (a *app) pick() (string, error) {
 
 // Without fzf, the built-in picker lists every agent. Its answer reads as
 // fzf's would: the key (none for Enter), then a row with the target.
-// New, stop and remove ask for a name or confirmation through fzf, so only
-// Enter (jump or resume), Ctrl-O (shell) and Ctrl-R (rename, with its own
-// prompt) are offered.
+// Stop and remove ask for confirmation through fzf, so only Enter (jump or
+// resume), Ctrl-O (shell), and Ctrl-N (new) and Ctrl-R (rename), with their
+// own prompt, are offered.
 func (a *app) pickBuiltin() (string, error) {
 	items := func() ([]pickItem, error) {
 		child := *a
@@ -2135,8 +2242,8 @@ func (a *app) pickBuiltin() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	p := &picker{prompt: "pimux > ", footer: "enter jump/resume | ctrl-o shell | ctrl-r rename | esc close",
-		items: list, expect: []string{"ctrl-o", "ctrl-r"}}
+	p := &picker{prompt: "pimux > ", footer: "enter jump/resume | ctrl-n new | ctrl-o shell | ctrl-r rename | esc close",
+		items: list, expect: []string{"ctrl-n", "ctrl-o", "ctrl-r"}}
 	result, err := runPicker(a.ctx, p, items)
 	if err != nil {
 		return "", err
