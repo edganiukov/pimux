@@ -34,15 +34,26 @@ empty editor to return to it. The list uses Pi’s session name when available.
 | Key | Action |
 | --- | --- |
 | `up` / `down`, then `Enter` | Open or resume a session |
-| `Space` or `->` | From empty input, preview the agent and type a reply; `Enter` sends |
+| `->` | From empty input, preview the agent and type a reply; `Enter` sends |
 | `/` | Search sessions |
 | `Ctrl-N` | Create a session by name or `name@base` |
 | `Ctrl-O` | Open a shell in the worktree |
+| `Ctrl-R` | Rename the session: edit its name, then `Enter` |
+| `Ctrl-E` | Refresh the list, Git changes and pull requests now |
 | `Ctrl-X`, then `y` and `Enter` | Stop Pi and keep the worktree and branch under Not running |
 | `Ctrl-D` | Remove a managed worktree and branch, or forget an unmanaged/manual session from pimux; confirm with `y`/`yes` (or the workspace name), then `Enter` |
 | `?` | Show all shortcuts |
 
 **Pressing `Ctrl-D` again forces removal** and can discard local changes and unmerged commits.
+
+Renaming changes both the Pi session name (as `/name` does) and the tmux session
+name; the branch, worktree and owner dashboard stay. Names follow the same rules
+as new sessions and must not be another tmux session's or another saved
+session's. A running Pi is renamed in place, even while busy, through the
+pimux extension; if it predates this, run `/reload` in Pi first. A stopped
+session keeps the new names for its next resume. When several Pi sessions
+share one tmux session, only the Pi session is renamed.
+`pimux rename <target> <new-name>` does the same from a script.
 
 If a mounted Clove clone has switched branches, `Ctrl-D` removes only the clone
 after pimux verifies its name and path. Type the clone name to confirm.
@@ -67,8 +78,9 @@ For a compact picker, use **tmux prefix + a** or `pimux --fzf`. It lists every
 agent, whichever dashboard owns it, in a popup 40% wide and 30% high (set
 `@pimux-width` and `@pimux-height` to change it). It uses fzf 0.74+ and `tput`
 when installed; otherwise a built-in picker opens in the same popup. Type to
-filter, `up`/`down` to move, `Enter` to jump or resume, `Ctrl-O` for a shell.
-Creating, stopping and removing from the list need fzf; use the dashboard instead.
+filter, `up`/`down` to move, `Enter` to jump or resume, `Ctrl-O` for a shell,
+`Ctrl-R` to rename the session. Creating, stopping and removing from the list
+need fzf; use the dashboard instead.
 
 ## Named dashboards
 

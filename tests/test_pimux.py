@@ -101,7 +101,7 @@ exec "$REAL_TMUX" -S "$TEST_SOCKET" "$@"
         # empty next-id lets a test delay publication until the pane is live.
         (self.root / "next-id").write_text(self.first_id)
         self.executable("pi", '''#!/usr/bin/env python3
-import json, os, subprocess, sys, time, uuid
+import json, os, signal, subprocess, sys, time, uuid
 from pathlib import Path
 root = Path(os.environ["TEST_DIR"])
 if sys.argv[1:] == ["--version"]:
@@ -123,7 +123,19 @@ else:
         (root / "next-id").unlink()
     except FileNotFoundError:
         pi_id = str(uuid.uuid4())
-args = ["tmux", "set-option", "-p", "-t", pane, "@agent_name", "pi"]
+# Like the extension, a rename request (pimux rename) is a pane option and
+# SIGUSR2, to the process ID published with the session's identity.
+def rename(signum, frame):
+    name = subprocess.run(["tmux", "show-option", "-pqv", "-t", pane, "@pimux_rename", ";",
+                           "set-option", "-pu", "-t", pane, "@pimux_rename"], capture_output=True, text=True).stdout.strip()
+    if name:
+        subprocess.check_call(["tmux", "set-option", "-p", "-t", pane, "@agent_session", name])
+        subprocess.call(["pimux", "protect", pane])
+        with open(root / "renamed", "a") as f:
+            f.write(name + "\\n")
+signal.signal(signal.SIGUSR2, rename)
+args = ["tmux", "set-option", "-p", "-t", pane, "@agent_name", "pi", ";",
+        "set-option", "-p", "-t", pane, "@agent_pid", str(os.getpid())]
 if pi_id:
     args += [";", "set-option", "-p", "-t", pane, "@agent_session_id", pi_id]
     if "--name" in sys.argv:
@@ -1537,6 +1549,49 @@ for (const id of ["one", "two"]) {
                          {"pi:one": "Renamed one", "pi:two": "Renamed two"})
         self.assertCountEqual(self.listed_ids(), ["pi:one", "pi:two"])
 
+    def test_extension_takes_a_rename_from_pimux_without_keystrokes(self):
+        if not shutil.which("node") or subprocess.check_output(
+                ["node", "-p", "process.features.typescript"], text=True).strip() not in ("strip", "transform"):
+            self.skipTest("requires Node.js with TypeScript support")
+        self.assertEqual(self.pimux("init").returncode, 0)
+        script = """
+import { execFileSync } from "node:child_process";
+import extension from "./.pi/agent/extensions/pimux/index.ts";
+const pane = process.env.TMUX_PANE;
+const tmux = (...args) => execFileSync("tmux", args, {encoding: "utf8"}).trim();
+const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+const ask = async (name) => {
+    tmux("set-option", "-p", "-t", pane, "@pimux_rename", name);
+    process.kill(process.pid, "SIGUSR2");
+    await settle();
+};
+const named = [];
+let handlers = {};
+const load = () => {
+    handlers = {};
+    extension({on: (event, fn) => handlers[event] = fn, events: {on() {}}, setSessionName: (name) => named.push(name)});
+};
+const ctx = {sessionManager: {getSessionName: () => "task", getSessionId: () => "one"}};
+load();
+await handlers.session_start({}, ctx);
+console.log(tmux("show-option", "-pqv", "-t", pane, "@agent_pid") === String(process.pid));
+await ask("first");
+console.log(JSON.stringify(named), JSON.stringify(tmux("show-option", "-pqv", "-t", pane, "@pimux_rename")));
+// Through /reload the signal finds a listener, and only the new instance acts.
+await handlers.session_shutdown({}, ctx);
+console.log(JSON.stringify(tmux("show-option", "-pqv", "-t", pane, "@agent_pid")));
+await ask("between");
+load();
+await handlers.session_start({}, ctx);
+await ask("second");
+console.log(JSON.stringify(named), process.listenerCount("SIGUSR2"));
+"""
+        result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=self.root,
+                                env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout.splitlines(),
+                         ["true", '["first"] ""', '""', '["first","second"] 1'])
+
     def test_managed_pi_in_unassociated_tmux_session_does_not_adopt_other_windows(self):
         path = self.worktree("task")
         self.git("worktree", "add", "-qb", "task", str(path))
@@ -1834,6 +1889,136 @@ fi
         resumed = self.tmux("display-message", "-p", "-t", "=final-review:", "#{session_id}")
         self.assertEqual(self.registered()[key]["tmux_id"], resumed)
         self.assertEqual(self.listed_ids(), [self.tmux("list-panes", "-t", resumed, "-F", "#{pane_id}")])
+
+    def identity(self, pane):
+        return self.tmux("display-message", "-p", "-t", pane,
+                         "#{session_name}|#{@agent_session}|#{@pimux_workspace}|#{@pimux_owner}|#{@pimux_rename}")
+
+    def test_rename_live_managed_session_through_the_extension(self):
+        result = self.pimux("--name", "foo", "new", "task")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_for_pi()
+        pane = self.tmux("list-panes", "-t", "=task", "-F", "#{pane_id}")
+        session = self.tmux("display-message", "-p", "-t", pane, "#{session_id}")
+        key = "pi:" + self.first_id
+        workspace = str(self.worktree("task"))
+        # Invalid and taken names change nothing; nor does the current name.
+        for name, error in (("bad name", "use letters"), ("origin", "tmux session already exists: origin"),
+                            ("pimux", "dashboard")):
+            result = self.pimux("rename", pane, name)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn(error, result.stderr)
+        result = self.pimux("rename", pane, "task")
+        self.assertEqual((result.returncode, result.stdout), (0, "pimux: already named task\n"), result.stderr)
+        self.assertFalse((self.root / "renamed").exists())
+        self.assertEqual(self.identity(pane), f"task|task|{workspace}|foo|")
+        # Pi takes the name through the extension's channel, never keystrokes.
+        result = self.pimux("rename", pane, "auth-fix")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "pimux: renamed task to auth-fix\n")
+        self.assertEqual((self.root / "renamed").read_text(), "auth-fix\n")
+        self.assertEqual(self.identity(pane), f"auth-fix|auth-fix|{workspace}|foo|")
+        self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{session_id}"), session)
+        entry = self.registered()[key]
+        self.assertEqual((entry["pi_name"], entry["tmux_name"], entry["name"], entry["branch"], entry["owner"]),
+                         ("auth-fix", "auth-fix", "task", "task", "foo"))
+        self.assertEqual(self.git("branch", "--show-current", cwd=self.worktree("task")), "task")
+        # Discovery shows the new name and keeps it.
+        self.assertEqual(self.listed_ids(), [pane])
+        self.assertIn("auth-fix", self.rows_text()[0])
+        self.assertEqual(self.registered()[key]["pi_name"], "auth-fix")
+        self.assertEqual(self.registered()[key]["tmux_name"], "auth-fix")
+        # An extension too old for the channel: nothing changes, and Pi is
+        # asked to reload rather than signalled.
+        self.tmux("set-option", "-pu", "-t", pane, "@agent_pid")
+        result = self.pimux("rename", pane, "other")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("run /reload in Pi", result.stderr)
+        self.assertEqual(self.identity(pane), f"auth-fix|auth-fix|{workspace}|foo|")
+        self.assertEqual(self.registered()[key]["pi_name"], "auth-fix")
+
+    def test_rename_stopped_session_then_resume_under_the_new_names(self):
+        pane = self.create_task()
+        key = "pi:" + self.first_id
+        self.assertEqual(self.action("stop", pane, "y").returncode, 130)
+        (self.root / "pi.json").unlink()
+        self.assertEqual(self.listed_ids(), [key])
+        self.tmux("new-session", "-d", "-s", "taken", "-c", str(self.root), "sleep", "600")
+        self.assertIn("tmux session already exists: taken", self.pimux("rename", key, "taken").stderr)
+        self.assertIn("no Pi session to rename", self.pimux("rename", str(self.worktree("task")), "x").stderr)
+        result = self.pimux("rename", key, "auth-fix")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "pimux: renamed task to auth-fix\n")
+        entry = self.registered()[key]
+        self.assertEqual((entry["pi_name"], entry["tmux_name"], entry["name"], entry["branch"]),
+                         ("auth-fix", "auth-fix", "task", "task"))
+        # Discovery lists it by the new name, without reverting it.
+        self.assertEqual(self.listed_ids(), [key])
+        self.assertIn("auth-fix", self.rows_text()[0])
+        self.assertEqual(self.registered()[key], entry)
+        result = self.action("resume", key)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.wait_for_pi(), {"args": ["--session", self.first_id, "--name", "auth-fix"],
+                                              "cwd": str(self.worktree("task"))})
+        resumed = self.tmux("list-panes", "-t", "=auth-fix", "-F", "#{pane_id}")
+        self.assertEqual(self.identity(resumed), f"auth-fix|auth-fix|{self.worktree('task')}||")
+        self.assertEqual(self.listed_ids(), [resumed])
+        self.assertEqual(self.registered()[key]["tmux_name"], "auth-fix")
+
+    def test_rename_in_a_shared_tmux_session_renames_only_pi(self):
+        first = self.tmux("new-session", "-d", "-s", "shared", "-c", str(self.repo), "-P", "-F", "#{pane_id}",
+                          str(self.bin / "pi"), "--session", self.first_id, "--name", "one")
+        self.wait_for_pi()
+        (self.root / "pi.json").unlink()
+        session = self.tmux("display-message", "-p", "-t", first, "#{session_id}")
+        second = self.tmux("new-window", "-d", "-t", session + ":", "-c", str(self.repo), "-P", "-F", "#{pane_id}",
+                           str(self.bin / "pi"), "--session", self.second_id, "--name", "two")
+        self.wait_for_pi()
+        (self.root / "pi.json").unlink()
+        a, b = "pi:" + self.first_id, "pi:" + self.second_id
+        self.assertCountEqual(self.registered(), [a, b])
+        result = self.pimux("rename", first, "solo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "pimux: renamed Pi session one to solo; "
+                         "tmux session shared is shared with other Pi sessions and keeps its name\n")
+        self.assertEqual(self.tmux("display-message", "-p", "-t", first, "#{session_name}|#{@agent_session}"), "shared|solo")
+        self.assertEqual(self.tmux("display-message", "-p", "-t", second, "#{session_name}|#{@agent_session}"), "shared|two")
+        self.assertCountEqual(self.listed_ids(), [first, second])
+        self.assertEqual({k: (e["pi_name"], e["tmux_name"]) for k, e in self.registered().items()},
+                         {a: ("solo", "shared"), b: ("two", "shared")})
+        # Stopped, it still resumes into the shared session, which keeps its name.
+        self.assertEqual(self.action("stop", first, "y").returncode, 130)
+        result = self.pimux("rename", a, "again")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("keeps its name", result.stdout)
+        self.assertEqual((self.registered()[a]["pi_name"], self.registered()[a]["tmux_name"]), ("again", "shared"))
+        result = self.action("resume", a)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.wait_for_pi()["args"], ["--session", self.first_id, "--name", "again"])
+        self.assertEqual(len(self.tmux("list-panes", "-s", "-t", session, "-F", "#{pane_id}").split()), 2)
+        self.assertEqual(self.tmux("display-message", "-p", "-t", session, "#{session_name}"), "shared")
+
+    def test_list_ctrl_r_renames_with_the_current_name_filled_in(self):
+        pane = self.create_task()
+        result = self.run_script("pimux-list.sh", "via-list", PICK=pane, KEY="ctrl-r", KEY_ONCE="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--query=task", json.loads((self.root / "name-fzf.json").read_text()))
+        self.assertIn("Rename task", self.prompts()[-1])
+        self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{session_name}|#{@agent_session}"),
+                         "via-list|via-list")
+
+    def test_dashboard_ctrl_r_renames_the_selected_session(self):
+        pane = self.create_task()
+        dashboard = self.open_dashboard()
+        self.wait_until(lambda: "❯ ▢ task" in self.screen(dashboard), "rows did not load")
+        self.keys(dashboard, "C-r")
+        self.wait_until(lambda: "Rename task" in self.screen(dashboard) and "enter rename · esc cancel" in self.screen(dashboard),
+                        "no rename prompt")
+        self.keys(dashboard, "C-u", "dash-name", "Enter")
+        self.wait_until(lambda: "✓ renamed task to dash-name" in self.screen(dashboard), "rename did not finish")
+        self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{session_name}|#{@agent_session}"),
+                         "dash-name|dash-name")
+        self.until_refreshed(dashboard, lambda: "❯ ▢ dash-name" in self.screen(dashboard), "the row kept its name")
 
     def test_running_workspace_is_not_listed_twice(self):
         pane = self.create_task()
@@ -2873,13 +3058,14 @@ sys.exit(1)
         self.assertIn("--track", args)
         self.assertIn("--id-nth=2", args)
         self.assertIn("--prompt=pimux > ", args)
-        self.assertTrue(any("every(1),ctrl-r:bg-transform" in arg and "--refresh" in arg for arg in args))
+        self.assertTrue(any(arg.startswith("--bind=every(1):bg-transform(") and arg.endswith(" list --refresh)") for arg in args))
+        self.assertFalse(any("ctrl-r:" in arg for arg in args))
         self.assertTrue(any(arg.startswith("--bind=ctrl-p:bg-transform(") and "--scope" in arg for arg in args))
         self.assertFalse(any("every(1),ctrl-r:reload-sync" in arg for arg in args))
         self.assertEqual(list(self.root.glob("pimux-list.*")), [])
-        self.assertIn("--expect=ctrl-n,ctrl-o,ctrl-x,ctrl-d", args)
+        self.assertIn("--expect=ctrl-n,ctrl-o,ctrl-r,ctrl-x,ctrl-d", args)
         self.assertIn("--footer=enter jump/resume | ctrl-n new | ctrl-p project | "
-                      "ctrl-o shell | ctrl-x stop | ctrl-d remove", args)
+                      "ctrl-o shell | ctrl-r rename | ctrl-x stop | ctrl-d remove", args)
         self.assertFalse(any(arg.startswith("--header") for arg in args))
 
     def test_refresh_is_silent_until_rows_change(self):
@@ -3066,12 +3252,12 @@ time.sleep(600)
     def until_refreshed(self, dashboard, predicate, message):
         """Waits for what a discovery shows. A new session's Pi may register
         after the discovery its creation brings, and with no client showing
-        the dashboard only Ctrl-R brings another."""
+        the dashboard only Ctrl-E brings another."""
         def refreshed():
             if not predicate():
-                # A second Ctrl-R invalidates discovery in progress. Give the
+                # A second Ctrl-E invalidates discovery in progress. Give the
                 # first one time to finish even under parallel test load.
-                self.keys(dashboard, "C-r")
+                self.keys(dashboard, "C-e")
                 time.sleep(0.5)
             return predicate()
         self.wait_until(refreshed, message)
@@ -3131,10 +3317,10 @@ time.sleep(600)
         self.assertIn("    Working\n      Agents at work\n\n    Completed\n      Finished turns wait here for you to review\n", screen)
         for text in ("Idle", "Not running"):
             self.assertNotIn(text, screen)
-        # Pi's settings are read again with the list, here on Ctrl-R since no
+        # Pi's settings are read again with the list, here on Ctrl-E since no
         # client shows the dashboard to refresh it every second.
         settings.write_text('{"defaultThinkingLevel": "off"}')
-        self.keys(dashboard, "C-r")
+        self.keys(dashboard, "C-e")
         self.wait_until(lambda: "New sessions: thinking off · ~/repo with 'quotes'\n" in self.screen(dashboard),
                         "the header did not follow Pi's settings")
         self.keys(dashboard, "/", "zz")
@@ -3242,13 +3428,13 @@ time.sleep(600)
         self.assertEqual(calls[0], {"args": ["pr", "list", "--state", "all", "--limit", "100", "--json",
                                              "number,headRefName,headRefOid,state,isDraft,statusCheckRollup"],
                                     "cwd": str(self.repo)})
-        # Ctrl-R fetches pull requests again. A squash merge looks unmerged to
+        # Ctrl-E fetches pull requests again. A squash merge looks unmerged to
         # Git, so the removal prompt says the pull request was merged.
         (self.root / "gh.json").write_text(json.dumps([
             {"number": 7, "headRefName": "task", "state": "MERGED", "isDraft": False, "statusCheckRollup": []}]))
-        self.keys(dashboard, "C-r")
+        self.keys(dashboard, "C-e")
         self.wait_until(lambda: self.row(dashboard, "❯ ▢ task  edit base.txt  ", "  +3 −1  ↑1  #7 merged", 80),
-                        "ctrl-r did not fetch the pull request")
+                        "ctrl-e did not fetch the pull request")
         self.keys(dashboard, "C-d")
         self.wait_until(lambda: "  ✓ PR #7 merged\n" in self.screen(dashboard), "removal prompt did not say it was merged")
 
@@ -3581,7 +3767,7 @@ while data := os.read(0, 4096):
         self.wait_until(lambda: "❯ ▢ agent\n" in self.screen(dashboard), "rows did not load")
         # With the panel open on it, the input is a reply to the agent: a
         # bracketed paste, then Enter.
-        self.keys(dashboard, "Space")
+        self.keys(dashboard, "Right")
         self.wait_until(lambda: "❯ reply to agent · enter send · esc close" in self.screen(dashboard), "no reply placeholder")
         self.keys(dashboard, "hello agent", "Enter")
         self.wait_until(lambda: received.exists() and received.read_bytes() == b"\x1b[200~hello agent\x1b[201~\r",
@@ -3945,7 +4131,7 @@ while data := os.read(0, 4096):
         self.wait_until(lambda: "✓ removed 01a27fb1" in self.screen(dashboard), "manual session not removed")
         self.assertEqual(self.registered(), {})
         self.assertEqual(self.listed_ids(), [])
-        self.keys(dashboard, "C-r")
+        self.keys(dashboard, "C-e")
         self.wait_until(lambda: json.loads(pins.read_text()) == [], "stale per-ID pin not cleared")
         self.assertEqual(self.registered(), {})
         self.assertEqual(marker.read_text(), "keep my work")
@@ -4357,7 +4543,7 @@ echo y
         screen = self.screen(picker)
         self.assertTrue(screen.startswith("pimux >"), screen)
         self.assertRegex(screen, r"1/1\n─+\n▌ ◆ task @foo +0\.0   repo with 'qu… blocked\n")
-        self.assertTrue(screen.endswith("\n  enter jump/resume | ctrl-o shell | esc close"), screen)
+        self.assertTrue(screen.endswith("\n  enter jump/resume | ctrl-o shell | ctrl-r rename | esc close"), screen)
         self.keys(picker, "zz")
         self.wait_until(lambda: "0/1" in self.screen(picker), "the filter did not apply")
         self.keys(picker, "BSpace", "BSpace", "TAS")
@@ -4382,6 +4568,16 @@ echo y
         self.keys(picker, "C-o")
         self.wait_until(lambda: self.switched() == ["switch-client", "-t", session], "ctrl-o did not switch")
         self.assertEqual(len(self.tmux("list-windows", "-t", session, "-F", "#{window_id}").split()), len(windows) + 1)
+        # Ctrl-R renames, in a prompt of its own that starts with the name.
+        picker = self.picker_pane(path, "list")
+        self.wait_until(lambda: "task" in self.screen(picker), "the list did not show")
+        self.keys(picker, "C-r")
+        self.wait_until(lambda: "Rename task" in self.screen(picker) and "> task" in self.screen(picker), self.screen(picker))
+        self.keys(picker, "BSpace", "BSpace", "BSpace", "BSpace", "picked", "Enter")
+        self.wait_until(lambda: self.tmux("display-message", "-p", "-t", pane, "#{session_name}|#{@agent_session}")
+                        == "picked|picked", "ctrl-r did not rename")
+        self.wait_until(lambda: "◆ picked" in self.screen(picker), "the list did not come back")
+        self.keys(picker, "Escape")
         # The dashboard picker.
         named = self.open_named("foo")
         picker = self.picker_pane(path, "dashboards", "--pick")

@@ -144,7 +144,7 @@ func TestDashboardViewEmptyStateAndHelp(t *testing.T) {
 	_, plain, _ = viewLines(t, m)
 	n := len(plain)
 	if plain[n-len(dashboardKeys)-1] != strings.Repeat("─", 70) || plain[n-len(dashboardKeys)] != "  enter   start a session on the typed task, else open the row" ||
-		plain[n-1] != "  ctrl-c  quit the dashboard" || !strings.Contains(strings.Join(plain, "\n"), "space") ||
+		plain[n-1] != "  ctrl-c  quit the dashboard" || !strings.Contains(strings.Join(plain, "\n"), "right   peek") ||
 		strings.Contains(strings.Join(plain, "\n"), "? for shortcuts") {
 		t.Fatalf("shortcuts:\n%s", strings.Join(plain, "\n"))
 	}

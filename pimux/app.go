@@ -111,6 +111,14 @@ func (a *app) dispatch(args []string) (outcome, error) {
 		if len(args) == 3 {
 			return a.action(args[1], args[2])
 		}
+	case "rename":
+		if len(args) == 3 {
+			message, err := a.rename(args[1], args[2], "")
+			if err == nil {
+				fmt.Fprintln(a.out, "pimux:", message)
+			}
+			return closePopup, err
+		}
 	// Internal lifecycle commands used by the Pi extension.
 	case "protect", "release":
 		if len(args) == 2 {
@@ -131,7 +139,7 @@ func (a *app) dispatch(args []string) (outcome, error) {
 	return closePopup, usage
 }
 
-var usage = errors.New("usage: pimux [--fzf | list [--rows|--refresh|--scope] | dashboards | back | new [<name>[@<base>]] | action <jump|resume|shell|stop|remove> <target> | status | init], or pimux --name <dashboard> [new [<name>[@<base>]]]")
+var usage = errors.New("usage: pimux [--fzf | list [--rows|--refresh|--scope] | dashboards | back | new [<name>[@<base>]] | action <jump|resume|shell|stop|remove> <target> | rename <target> <new-name> | status | init], or pimux --name <dashboard> [new [<name>[@<base>]]]")
 
 func (a *app) command(name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(a.ctx, name, args...)
@@ -752,7 +760,7 @@ func (a *app) moveOut(panes []string, dir string) error {
 	var args []string
 	for _, id := range panes {
 		args = append(args, "respawn-pane", "-k", "-t", id, "-c", dir, "--", shell, ";")
-		for _, option := range []string{"@agent_name", "@agent_state", "@agent_session", "@agent_session_id", "@agent_since", "@agent_activity", "@pimux_agent_workspace"} {
+		for _, option := range []string{"@agent_name", "@agent_state", "@agent_session", "@agent_session_id", "@agent_since", "@agent_activity", "@pimux_agent_workspace", pidOption, renameOption} {
 			args = append(args, "set-option", "-pu", "-t", id, option, ";")
 		}
 	}
@@ -2091,9 +2099,9 @@ func (a *app) pick() (string, error) {
 	defer input.Close()
 	args := []string{"--ansi", "--delimiter=" + sep, "--with-nth=3", "--no-sort",
 		"--info=inline-right", "--track", "--id-nth=2", "--prompt=" + a.listPrompt(),
-		"--reverse", "--expect=ctrl-n,ctrl-o,ctrl-x,ctrl-d",
-		"--footer=enter jump/resume | ctrl-n new | ctrl-p project | ctrl-o shell | ctrl-x stop | ctrl-d remove",
-		"--bind=every(1),ctrl-r:bg-transform(" + shellQuote(a.exe) + " list --refresh)",
+		"--reverse", "--expect=ctrl-n,ctrl-o,ctrl-r,ctrl-x,ctrl-d",
+		"--footer=enter jump/resume | ctrl-n new | ctrl-p project | ctrl-o shell | ctrl-r rename | ctrl-x stop | ctrl-d remove",
+		"--bind=every(1):bg-transform(" + shellQuote(a.exe) + " list --refresh)",
 		"--bind=ctrl-p:bg-transform(" + shellQuote(a.exe) + " list --scope)"}
 	cmd := a.command("fzf", args...)
 	cmd.Env = append(cmd.Environ(), "PIMUX_ROWS_FILE="+path, "PIMUX_SCOPE_FILE="+scope)
@@ -2111,7 +2119,8 @@ func (a *app) pick() (string, error) {
 // Without fzf, the built-in picker lists every agent. Its answer reads as
 // fzf's would: the key (none for Enter), then a row with the target.
 // New, stop and remove ask for a name or confirmation through fzf, so only
-// Enter (jump or resume) and Ctrl-O (shell) are offered.
+// Enter (jump or resume), Ctrl-O (shell) and Ctrl-R (rename, with its own
+// prompt) are offered.
 func (a *app) pickBuiltin() (string, error) {
 	items := func() ([]pickItem, error) {
 		child := *a
@@ -2126,8 +2135,8 @@ func (a *app) pickBuiltin() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	p := &picker{prompt: "pimux > ", footer: "enter jump/resume | ctrl-o shell | esc close",
-		items: list, expect: []string{"ctrl-o"}}
+	p := &picker{prompt: "pimux > ", footer: "enter jump/resume | ctrl-o shell | ctrl-r rename | esc close",
+		items: list, expect: []string{"ctrl-o", "ctrl-r"}}
 	result, err := runPicker(a.ctx, p, items)
 	if err != nil {
 		return "", err
@@ -2178,7 +2187,7 @@ func (a *app) list() error {
 		if key != "ctrl-n" && target == "" {
 			return nil
 		}
-		action := map[string]string{"ctrl-n": "new", "ctrl-o": "shell", "ctrl-x": "stop", "ctrl-d": "remove"}[key]
+		action := map[string]string{"ctrl-n": "new", "ctrl-o": "shell", "ctrl-r": "rename", "ctrl-x": "stop", "ctrl-d": "remove"}[key]
 		if action == "" {
 			action = "resume"
 			if strings.HasPrefix(target, "%") || strings.HasPrefix(target, "$") {
@@ -2194,6 +2203,8 @@ func (a *app) list() error {
 		var result outcome
 		if action == "new" {
 			result, err = child.newSession()
+		} else if action == "rename" {
+			result, err = child.renameFromList(target)
 		} else {
 			result, err = child.action(action, target)
 		}

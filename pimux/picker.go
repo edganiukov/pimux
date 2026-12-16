@@ -249,3 +249,102 @@ func waitForKey(footer string) error {
 		}
 	}
 }
+
+// A one-line text prompt, the built-in stand-in for fzf's: a question above,
+// the text started with a value, and a footer. Enter answers, Esc or Ctrl-C
+// cancels; the text is edited as the dashboard's input is.
+type linePrompt struct {
+	header, prompt, footer string
+	text                   string
+	cursor                 int // a byte offset in text
+	width, height          int
+}
+
+// Applies a key, and says whether the prompt is over and, if so, answered.
+func (p *linePrompt) update(k key) (done, answered bool) {
+	switch k.name {
+	case "esc", "ctrl+c":
+		return true, false
+	case "enter":
+		return true, true
+	}
+	p.cursor = min(max(p.cursor, 0), len(p.text))
+	if k.text != "" {
+		// A pasted name is one line.
+		k = key{name: k.name, text: strings.Join(strings.Fields(k.text), " ")}
+	}
+	p.text, p.cursor = edit(p.text, p.cursor, k)
+	return false, false
+}
+
+// The screen's lines, exactly its height, none wider than it.
+func (p *linePrompt) view() []string {
+	if p.width <= 0 || p.height <= 0 {
+		return nil
+	}
+	var lines []string
+	for _, line := range strings.Split(wrap(p.header, max(p.width-2, 1)), "\n") {
+		lines = append(lines, "  "+line)
+	}
+	at := min(max(p.cursor, 0), len(p.text))
+	under, rest := " ", ""
+	if at < len(p.text) {
+		r := []rune(p.text[at:])
+		under, rest = string(r[0]), string(r[1:])
+	}
+	lines = append(lines, boldStyle.render(p.prompt)+p.text[:at]+cursorStyle.render(under)+rest)
+	// The input line stays on screen however small it is.
+	if len(lines) > p.height {
+		lines = lines[len(lines)-p.height:]
+	}
+	var bottom []string
+	if p.footer != "" && p.height >= len(lines)+2 {
+		bottom = []string{ruleStyle.render(strings.Repeat("─", p.width)), "  " + dimStyle.render(p.footer)}
+	}
+	for len(lines)+len(bottom) < p.height {
+		lines = append(lines, "")
+	}
+	lines = append(lines, bottom...)
+	for i := range lines {
+		lines[i] = clip(lines[i], p.width)
+	}
+	return lines
+}
+
+// Runs a line prompt on the terminal, and returns its text and whether it
+// was answered rather than cancelled.
+func runLinePrompt(ctx context.Context, p *linePrompt) (string, bool, error) {
+	var t terminal
+	if err := t.take(); err != nil {
+		return "", false, err
+	}
+	defer t.release()
+	resized := make(chan os.Signal, 1)
+	signal.Notify(resized, syscall.SIGWINCH)
+	defer signal.Stop(resized)
+	var shown []string
+	size := func() {
+		p.width, p.height, _ = term.GetSize(1)
+		shown = nil
+		os.Stdout.WriteString("\x1b[2J")
+	}
+	size()
+	for {
+		os.Stdout.WriteString(redraw(p.view(), &shown))
+		select {
+		case <-ctx.Done():
+			return "", false, ctx.Err()
+		case <-resized:
+			size()
+		case event, ok := <-t.input:
+			if !ok {
+				return "", false, nil // the terminal is gone
+			}
+			if k, isKey := event.(key); isKey {
+				if done, answered := p.update(k); done {
+					return p.text, answered, nil
+				}
+			}
+		}
+	}
+}

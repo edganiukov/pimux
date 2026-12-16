@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -417,7 +418,8 @@ func TestDashboardKeys(t *testing.T) {
 		{nil, "ctrl+x", effect{kind: "ask-stop", target: "%1", request: &promptRequest{key: "ctrl+x", target: "%1"}}},
 		{[]string{"down", "down", "down"}, "ctrl+d", effect{kind: "ask-remove", target: "%2", request: &promptRequest{key: "ctrl+d", target: "%2"}}},
 		{nil, "ctrl+p", effect{kind: "scope"}},
-		{nil, "ctrl+r", effect{kind: "rows"}},
+		{nil, "ctrl+e", effect{kind: "rows"}},
+		{nil, "ctrl+r", effect{}},
 		{nil, "esc", effect{kind: "last"}},
 		{nil, "ctrl+c", effect{kind: "quit"}},
 		{nil, "ctrl+n", effect{}},
@@ -1270,11 +1272,11 @@ func TestDashboardLineEditing(t *testing.T) {
 		{"日|２本_fix", key{name: "ctrl+right"}, "日２本|_fix"},
 		{"|one", key{name: "ctrl+left"}, "|one"},
 		{"one|", key{name: "ctrl+right"}, "one|"},
-		// Home and End, or Ctrl-A and Ctrl-E, go to its line's start and end.
+		// Home or Ctrl-A, and End, go to its line's start and end.
 		{"one\ntw|o\nthree", key{name: "home"}, "one\n|two\nthree"},
 		{"one\ntw|o\nthree", key{name: "ctrl+a"}, "one\n|two\nthree"},
 		{"one\nt|wo\nthree", key{name: "end"}, "one\ntwo|\nthree"},
-		{"one\nt|wo", key{name: "ctrl+e"}, "one\ntwo|"},
+		{"one\nt|wo", key{name: "ctrl+e"}, "one\nt|wo"}, // ctrl-e refreshes instead
 		// Editing happens at the cursor.
 		{"ac|d", key{name: "left"}, "a|cd"},
 		{"a|cd", key{name: "b", text: "b"}, "ab|cd"},
@@ -1449,29 +1451,27 @@ func TestDashboardFailureConsumesTheDismissingKey(t *testing.T) {
 	}
 }
 
-func TestDashboardSpaceRepliesOnlyFromAnEmptyTask(t *testing.T) {
+func TestDashboardSpaceIsOnlyText(t *testing.T) {
+	// Space never opens the peek: from an empty input it is the task's
+	// first character. → opens it, and then a space is part of the reply.
 	space := key{"space", " "}
 	d := loadedDashboard()
 	d.update(space)
-	if d.peek.pane != "%1" || d.input != "" {
+	if d.peek.open || d.input != " " {
 		t.Fatalf("space: peek %+v, input %q", d.peek, d.input)
 	}
-	d.update(space)
+	press(d, "ctrl+u", "right")
 	typeText(d, "hello")
 	d.update(space)
 	typeText(d, "there")
-	if e := press(d, "enter"); e.kind != "send" || e.target != "%1" || e.prompt != " hello there" {
+	if e := press(d, "enter"); e.kind != "send" || e.target != "%1" || e.prompt != "hello there" {
 		t.Fatalf("reply: %+v", e)
 	}
 	for _, mode := range []inputMode{promptMode, nameMode, searchMode} {
 		d = loadedDashboard()
 		d.setMode(mode)
-		if mode == promptMode {
-			d.update(key{text: " "}) // Pasted spaces are text.
-		}
 		d.update(space)
-		if d.peek.open || (mode == searchMode && d.filter != " ") ||
-			(mode == nameMode && d.input != " ") || (mode == promptMode && d.input != "  ") {
+		if d.peek.open || (mode == searchMode && d.filter != " ") || (mode != searchMode && d.input != " ") {
 			t.Fatalf("mode %d: input %q, filter %q", mode, d.input, d.filter)
 		}
 	}
@@ -1480,6 +1480,97 @@ func TestDashboardSpaceRepliesOnlyFromAnEmptyTask(t *testing.T) {
 	d.update(space)
 	if d.peek.open || d.input != " " {
 		t.Fatal("space opened a reply during confirmation")
+	}
+	for _, k := range dashboardKeys {
+		if strings.Contains(k[0], "space") {
+			t.Fatalf("help still lists space: %v", k)
+		}
+	}
+}
+
+func TestDashboardRename(t *testing.T) {
+	// Ctrl-R opens the input on the selected row's name; Enter queues the
+	// rename with the row's Pi ID, and esc leaves it.
+	d := loadedDashboard()
+	d.rows[0].PiID = "abc"
+	if e := press(d, "ctrl+r"); e.kind != "" || d.prompt != renamePrompt || d.input != "fix-auth" || d.cursor != 8 {
+		t.Fatalf("ctrl+r = %+v, prompt %d, input %q at %d", e, d.prompt, d.input, d.cursor)
+	}
+	if notes := d.notes(); len(notes) != 2 || notes[0].text != "Rename fix-auth" {
+		t.Fatalf("notes = %+v", notes)
+	}
+	if d.hint() != "enter rename · esc cancel" {
+		t.Fatalf("hint = %q", d.hint())
+	}
+	press(d, "esc")
+	if d.prompt != noPrompt || d.input != "" || len(d.queue) != 0 {
+		t.Fatalf("esc: prompt %d, input %q", d.prompt, d.input)
+	}
+	// Unchanged or empty, Enter does nothing.
+	press(d, "ctrl+r", "enter")
+	press(d, "ctrl+r", "ctrl+u", "enter")
+	if len(d.queue) != 0 || d.prompt != noPrompt {
+		t.Fatalf("unchanged = %+v", d.queue)
+	}
+	press(d, "ctrl+r", "ctrl+w")
+	typeText(d, "login")
+	d.update(key{text: "-fix\n"}) // a pasted name is one line
+	if e := press(d, "enter"); e.kind != "" || len(d.queue) != 1 ||
+		!reflect.DeepEqual(d.queue[0].action, effect{kind: "rename", target: "%1", piID: "abc", rename: "login-fix", name: "fix-auth"}) {
+		t.Fatalf("enter = %+v, queue %+v", e, d.queue)
+	}
+	if d.queue[0].label() != "queued" {
+		t.Fatalf("label = %q", d.queue[0].label())
+	}
+	// It runs as the other actions do; its result says what it did.
+	e := d.next()
+	if e.kind != "rename" || d.queue[0].label() != "renaming…" {
+		t.Fatalf("next = %+v, %q", e, d.queue[0].label())
+	}
+	if e := d.update(doneResult{action: e, message: "renamed fix-auth to login-fix"}); e.kind != "rows" ||
+		d.status != "✓ renamed fix-auth to login-fix" || len(d.queue) != 0 {
+		t.Fatalf("done = %+v, status %q", e, d.status)
+	}
+	d.update(doneResult{action: effect{kind: "rename", target: "%1", name: "fix-auth"}, err: errors.New("tmux session already exists: docs")})
+	if d.prompt != failure || d.failed[0].text != "✗ Could not rename fix-auth" || d.failed[1].text != "tmux session already exists: docs" {
+		t.Fatalf("failure = %+v", d.failed)
+	}
+	press(d, "x")
+	// A stopped workspace without a Pi session, or an agent without an ID,
+	// has nothing to rename; a shell-only session renames its tmux session.
+	d = loadedDashboard()
+	press(d, "down", "down", "down", "down", "down")
+	if press(d, "ctrl+r"); d.prompt != noPrompt || d.hint() != errNoPiSession.Error() {
+		t.Fatalf("workspace: prompt %d, hint %q", d.prompt, d.hint())
+	}
+	d.selected = "%2"
+	if press(d, "ctrl+r"); d.prompt != noPrompt || d.hint() != errNoPiID.Error() {
+		t.Fatalf("no ID: prompt %d, hint %q, selected %q", d.prompt, d.hint(), d.selected)
+	}
+	d.selected = "$4"
+	if press(d, "ctrl+r"); d.prompt != renamePrompt || d.input != "shell" || d.notes()[1].text != "tmux session · branch and worktree kept" {
+		t.Fatalf("session: prompt %d, input %q", d.prompt, d.input)
+	}
+	// Ctrl-R is listed in the help, and Ctrl-E refreshes.
+	if !slices.Contains(dashboardKeys, [2]string{"ctrl-r", "rename the session: Pi and tmux"}) ||
+		!slices.Contains(dashboardKeys, [2]string{"ctrl-e", "refresh"}) {
+		t.Fatal("help does not list ctrl-r and ctrl-e")
+	}
+}
+
+func TestDashboardCtrlERefreshesInEveryMode(t *testing.T) {
+	for _, mode := range []inputMode{promptMode, nameMode, searchMode} {
+		d := loadedDashboard()
+		d.setMode(mode)
+		typeText(d, "ab")
+		press(d, "left")
+		if e := press(d, "ctrl+e"); e.kind != "rows" || !d.reload || d.cursor != 1 {
+			t.Fatalf("mode %d: %+v, reload %v, cursor %d", mode, e, d.reload, d.cursor)
+		}
+		// End still goes to the end.
+		if press(d, "end"); d.cursor != 2 {
+			t.Fatalf("mode %d: end = %d", mode, d.cursor)
+		}
 	}
 }
 
@@ -1753,7 +1844,7 @@ func TestDashboardCursor(t *testing.T) {
 	}
 	// With text, → moves the cursor, and at the end does nothing: the peek
 	// stays closed.
-	if press(d, "ctrl+e", "right"); d.cursor != 12 || d.peek.open {
+	if press(d, "end", "right"); d.cursor != 12 || d.peek.open {
 		t.Fatalf("→ at the end = %d, peek %v", d.cursor, d.peek.open)
 	}
 	// Cleared, the cursor is at the start; empty, ← does nothing, and →

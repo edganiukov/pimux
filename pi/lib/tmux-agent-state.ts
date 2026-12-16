@@ -75,11 +75,51 @@ export async function publishName(name?: string, label?: string, id?: string) {
 	const identity = id
 		? ["set-option", "-p", "-t", pane, "@agent_session_id", id]
 		: ["set-option", "-pu", "-t", pane, "@agent_session_id"];
+	// The process pimux signals to rename the session: see onRenameRequest.
+	const pid = name
+		? ["set-option", "-p", "-t", pane, "@agent_pid", String(process.pid)]
+		: ["set-option", "-pu", "-t", pane, "@agent_pid"];
 	// protect and release parse the pane record, so replace any stale identity first.
 	const { stdout } = await run("tmux", [...args, ";", ...sessionOption(pane, label), ";", ...identity,
-		";", "show-option", "-gqv", "@pimux_binary"]);
+		";", ...pid, ";", "show-option", "-gqv", "@pimux_binary"]);
 	pimux = stdout.trimEnd() || "pimux";
 	await runPimux(name === "pi" ? "protect" : "release", pane);
+}
+
+type RenameHook = (name: string) => void;
+const renameState = Symbol.for("pimux.rename");
+
+/**
+ * Renames come from pimux (Ctrl-R in its list): it sets @pimux_rename on the
+ * pane, then sends Pi SIGUSR2, whose process ID publishName publishes in
+ * @agent_pid. The hook gets the name, once, and the option is cleared.
+ *
+ * SIGUSR2 would end a process without a listener, so the listener is added
+ * once per process and stays through /reload, which loads this module
+ * afresh; each load only replaces the hook. Without one, a request waits.
+ */
+export function onRenameRequest(hook?: RenameHook) {
+	if (!pane) return;
+	const state = globalThis as unknown as Record<symbol, { hook?: RenameHook } | undefined>;
+	let current = state[renameState];
+	if (!current) {
+		const created: { hook?: RenameHook } = {};
+		current = state[renameState] = created;
+		process.on("SIGUSR2", () => {
+			if (!created.hook) return;
+			void takeRename().then((name) => {
+				if (name) created.hook?.(name);
+			}).catch(() => {});
+		});
+	}
+	current.hook = hook;
+}
+
+async function takeRename(): Promise<string | undefined> {
+	if (!pane) return;
+	const { stdout } = await run("tmux", ["show-option", "-pqv", "-t", pane, "@pimux_rename", ";",
+		"set-option", "-pu", "-t", pane, "@pimux_rename"]);
+	return stdout.trim() || undefined;
 }
 
 /** Show the dashboard owning this session, else the unnamed one, if running. Without pimux this does nothing. */

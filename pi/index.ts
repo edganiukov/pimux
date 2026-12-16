@@ -19,6 +19,10 @@
  * ← with an empty editor and no prompt open runs `pimux back`, which shows the
  * pimux dashboard if one is running; every other key passes through.
  *
+ * pimux renames the session (Ctrl-R in its list) through a pane option and
+ * SIGUSR2, never keystrokes; the name is set as /name does, so it works while
+ * pi is busy or a prompt is open. See onRenameRequest.
+ *
  * The latest tool call, and once settled the first line of the final answer,
  * go to the pane as well, for the main text of the agent's row in the dashboard.
  */
@@ -28,6 +32,7 @@ import { notify } from "./lib/notify.ts";
 import {
 	type AgentState,
 	inTmux,
+	onRenameRequest,
 	pimuxBack,
 	publish,
 	publishActivity,
@@ -86,6 +91,8 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		setState();
+		// Listen before publishing the process ID pimux signals.
+		onRenameRequest((name) => pi.setSessionName(name));
 		await publishIdentity(ctx, "pi");
 		if (ctx.mode !== "tui") return;
 		stopKeys = ctx.ui.onTerminalInput((data) => {
@@ -103,6 +110,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", async (_event, ctx) => {
 		stopKeys?.();
 		stopKeys = undefined;
+		onRenameRequest();
 		publishActivity();
 		setState();
 		await publishIdentity(ctx);

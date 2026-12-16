@@ -221,9 +221,10 @@ const (
 	noPrompt promptKind = iota
 	stopPrompt
 	removePrompt
-	failure     // a failed action, until the next key
-	quitPrompt  // ctrl-c while actions wait or run
-	cleanPrompt // ctrl-l: remove the finished workspaces
+	failure      // a failed action, until the next key
+	quitPrompt   // ctrl-c while actions wait or run
+	cleanPrompt  // ctrl-l: remove the finished workspaces
+	renamePrompt // ctrl-r: the session's new name
 )
 
 // A key press: a name such as "enter", "esc", "up" or "ctrl+n", and the text
@@ -240,7 +241,7 @@ const (
 )
 
 // What the dashboard asks of pimux. Actions that change sessions or
-// workspaces (resume, shell, new, stop, remove) queue and run one at a time
+// workspaces (resume, shell, new, stop, remove, rename) queue and run one at a time
 // in the background; the rest run at once in the background: jump, and the
 // queries rows, scope, ask-stop, ask-remove, last (previous session),
 // autoname, details and version. Edit runs the editor on the task, in the
@@ -250,6 +251,7 @@ type effect struct {
 	piID                string // the Pi session a confirmed stop may end
 	check               bool   // rows: only if the dashboard is visible
 	prompt              string // new: Pi's first message
+	rename              string // rename: the new name
 	removal             removal
 	request             *promptRequest
 	force               bool
@@ -261,7 +263,7 @@ type effect struct {
 
 func (e effect) queued() bool {
 	switch e.kind {
-	case "resume", "shell", "new", "stop", "remove":
+	case "resume", "shell", "new", "stop", "remove", "rename":
 		return true
 	}
 	return false
@@ -356,6 +358,7 @@ type (
 		result      outcome
 		err         error
 		output, dir string
+		message     string // what a rename did
 	}
 	nameResult    struct{ prompt, name string }
 	versionResult string // pi --version
@@ -402,6 +405,7 @@ type dashboard struct {
 	prompt      promptKind
 	asked       string // the row a stop or removal prompt is about
 	stopping    pane
+	renaming    row // the row a rename prompt is about
 	removal     removal
 	cleaning    []effect // the removals the clean-up prompt confirms
 	failed      []note   // what the failure shown says
@@ -413,13 +417,13 @@ type dashboard struct {
 	changes   map[string]changes // by workspace path
 	pulls     map[string]pulls   // by main checkout
 	detailing bool               // details are being fetched
-	reload    bool               // ctrl-r: fetch them again now
+	reload    bool               // ctrl-e: fetch them again now
 
 	peek   peekView
 	hidden bool // no client showed the dashboard at the last discovery that asked
 }
 
-// The peek panel, opened by → or space on an empty input: the bottom of
+// The peek panel, opened by → on an empty input: the bottom of
 // the selected agent's pane, captured in the background, at once when the
 // selection moves and then every half second while the dashboard shows.
 // While it shows an agent, the input is a reply to it.
@@ -472,9 +476,10 @@ var dashboardKeys = [][2]string{
 	{"ctrl-p", "this project only, or all projects"},
 	{"ctrl-s", "by status or by directory; enter folds a group or directory"},
 	{"ctrl-t", "pin the session, or unpin it"},
-	{"ctrl-r", "refresh"},
+	{"ctrl-r", "rename the session: Pi and tmux"},
+	{"ctrl-e", "refresh"},
 	{"up/down", "select"},
-	{"space/left", "peek and reply to the selected agent from an empty input"},
+	{"right", "peek and reply to the selected agent from an empty input"},
 	{"esc", "close the peek, clear the input, leave a prompt, or go back"},
 	{"ctrl-c", "quit the dashboard"},
 }
@@ -489,6 +494,7 @@ var actionVerbs = map[string][3]string{
 	"stop":   {"stop", "stopped", "stopping"},
 	"send":   {"send to", "sent to", "sending to"},
 	"remove": {"remove", "removed", "removing"},
+	"rename": {"rename", "renamed", "renaming"},
 }
 
 // How dashboard_term.go colours a line above the input.
@@ -900,6 +906,8 @@ func (d *dashboard) hint() string {
 		return "ctrl-c quit · esc cancel"
 	case cleanPrompt:
 		return "y/yes to remove all · esc cancel"
+	case renamePrompt:
+		return "enter rename · esc cancel"
 	}
 	switch {
 	case d.notice != "":
@@ -978,6 +986,12 @@ func (d *dashboard) notes() []note {
 			names = append(names, e.removal.w.Name)
 		}
 		return []note{{titleTone, fmt.Sprintf("Remove %d merged: %s? y/N", len(names), strings.Join(names, ", "))}}
+	case renamePrompt:
+		detail := "Pi and tmux session · branch and worktree kept"
+		if strings.HasPrefix(d.renaming.ID, "$") {
+			detail = "tmux session · branch and worktree kept"
+		}
+		return []note{{titleTone, "Rename " + d.renaming.Name}, {detailTone, detail}}
 	}
 	return nil
 }
@@ -1388,6 +1402,9 @@ func (d *dashboard) update(msg any) effect {
 		}
 		if msg.err != nil || msg.result == closeWithWarning {
 			d.fail(msg.action, msg.err, msg.output)
+		} else if msg.message != "" {
+			d.status = "✓ " + msg.message
+			d.statusUntil = time.Now().Add(6 * time.Second)
 		} else {
 			d.status = "✓ " + actionVerbs[msg.action.kind][1] + " " + d.label(msg.action)
 			d.statusUntil = time.Now().Add(4 * time.Second)
@@ -1501,6 +1518,12 @@ func (d *dashboard) key(k key) effect {
 			return effect{kind: "stop", target: d.stopping.ID, piID: d.stopping.PiID}
 		case kind == removePrompt && d.removal.confirmed(input):
 			return effect{kind: "remove", target: d.asked, removal: d.removal}
+		case kind == renamePrompt:
+			name := strings.TrimSpace(input)
+			if name == "" || name == d.renaming.Name {
+				return effect{}
+			}
+			return effect{kind: "rename", target: d.renaming.ID, piID: d.renaming.PiID, rename: name}
 		case kind == cleanPrompt && yes(input):
 			// One removal each, which checks again as it runs.
 			for _, e := range d.cleaning {
@@ -1508,6 +1531,10 @@ func (d *dashboard) key(k key) effect {
 			}
 		}
 	default:
+		if d.prompt == renamePrompt && k.text != "" {
+			// A name is one line.
+			k.text = strings.Join(strings.Fields(k.text), "")
+		}
 		d.editField(k)
 	}
 	return effect{}
@@ -1519,12 +1546,10 @@ func (d *dashboard) key(k key) effect {
 // Shift-enter starts a new line in a task or a reply, and ctrl-g edits it
 // in the editor. Ctrl-s groups the list by status or by directory, and
 // ctrl-t pins the selected session first in both. Ctrl-l removes every
-// finished workspace, after one prompt.
+// finished workspace, after one prompt. Ctrl-r renames the selected
+// session, and ctrl-e refreshes the list and its details.
 func (d *dashboard) listKey(k key) effect {
 	r, selected := d.current()
-	if k.name == "space" && d.mode == promptMode && d.input == "" && !d.peek.open && selected && strings.HasPrefix(r.ID, "%") {
-		k.name = "right"
-	}
 	switch k.name {
 	case "right":
 		// On an empty input, it only opens the peek; Esc closes it. A heading
@@ -1655,6 +1680,25 @@ func (d *dashboard) listKey(k key) effect {
 		d.scope = ""
 		return d.refresh(false)
 	case "ctrl+r":
+		// The selected session's new name, starting from its name now.
+		if !selected {
+			return effect{}
+		}
+		if j, busy := d.jobFor(r.ID); busy {
+			d.notice = "busy: " + j.label()
+			return effect{}
+		}
+		if filepath.IsAbs(r.ID) {
+			d.notice = errNoPiSession.Error()
+			return effect{}
+		}
+		if strings.HasPrefix(r.ID, "%") && !validPiID.MatchString(r.PiID) {
+			d.notice = errNoPiID.Error()
+			return effect{}
+		}
+		d.open(renamePrompt)
+		d.renaming, d.input, d.cursor = r, r.Name, len(r.Name)
+	case "ctrl+e":
 		d.reload = true
 		return d.refresh(false)
 	case "up", "ctrl+k":
@@ -1698,7 +1742,7 @@ func (d *dashboard) setMode(mode inputMode) {
 
 // Line editing for the input, the search and the prompts, at the cursor, a
 // byte offset in s: ← → move by character, Ctrl-← → by word across lines,
-// Home or Ctrl-A and End or Ctrl-E to its line's start and end; Backspace
+// Home or Ctrl-A and End to its line's start and end (Ctrl-E refreshes); Backspace
 // and Delete take the character before and after it, Ctrl-W the word
 // before it, and Ctrl-U everything. Typed and pasted text goes in at the
 // cursor, pasted newlines staying, for a task.
@@ -1720,7 +1764,7 @@ func edit(s string, at int, k key) (string, int) {
 		return s, len(s) - len(strings.TrimLeftFunc(suffix, isWord))
 	case "home", "ctrl+a":
 		return s, strings.LastIndex(s[:at], "\n") + 1
-	case "end", "ctrl+e":
+	case "end":
 		if end := strings.Index(s[at:], "\n"); end >= 0 {
 			return s, at + end
 		}
@@ -1858,7 +1902,7 @@ func (a app) perform(e effect) doneResult {
 	}
 	a.out, a.errOut = e.log, e.log
 	a.navigation = ""
-	result, err := backToList, error(nil)
+	result, err, message := backToList, error(nil), ""
 	switch e.kind {
 	case "new":
 		result, err = a.createSession(e.target, e.prompt)
@@ -1866,6 +1910,8 @@ func (a app) perform(e effect) doneResult {
 		err = a.stopConfirmed(e.target, e.piID)
 	case "remove":
 		err = a.removeConfirmed(e.target, e.removal, e.force)
+	case "rename":
+		message, err = a.rename(e.target, e.rename, e.piID)
 	default:
 		result, err = a.action(e.kind, e.target)
 	}
@@ -1875,7 +1921,7 @@ func (a app) perform(e effect) doneResult {
 	if err != nil {
 		fmt.Fprintln(a.errOut, "pimux:", err)
 	}
-	return doneResult{e, result, err, e.log.String(), a.dir}
+	return doneResult{e, result, err, e.log.String(), a.dir, message}
 }
 
 // What new sessions start with, from Pi's global settings: the default
