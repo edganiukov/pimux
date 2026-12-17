@@ -334,6 +334,7 @@ type promptRequest struct {
 	key, target, path, piID string
 	force                   bool
 	confirmForce            bool // the Vim keymap's dd: the force removal prompt
+	confirm                 bool // :stop! and :rm!: no prompt, a safe removal only
 }
 
 // Query and action results, handed back to the dashboard.
@@ -435,7 +436,8 @@ type dashboard struct {
 	insert  bool
 	seq     string
 	seqDue  time.Time
-	forcing bool // the remove prompt is dd's: it forces once confirmed
+	forcing bool    // the remove prompt is dd's: it forces once confirmed
+	cmd     cmdLine // the Vim keymap's command line (cmdline.go)
 }
 
 // The peek panel, opened by → on an empty input: the bottom of
@@ -832,6 +834,9 @@ func (d *dashboard) newSessions() string {
 
 // What the input line edits: a prompt's answer, the search, or the input.
 func (d *dashboard) field() string {
+	if d.cmd.open && d.prompt == noPrompt {
+		return d.cmd.text
+	}
 	if d.prs.open && d.prompt == noPrompt {
 		return d.prs.filter
 	}
@@ -854,6 +859,10 @@ func (d *dashboard) clampCursor() {
 // changes gives way to its first match, where the selection is hidden.
 func (d *dashboard) editField(k key) {
 	d.clampCursor()
+	if d.cmd.open && d.prompt == noPrompt {
+		d.cmd.text, d.cursor = edit(d.cmd.text, d.cursor, k)
+		return
+	}
 	if d.prs.open && d.prompt == noPrompt {
 		filter := d.prs.filter
 		if d.prs.filter, d.cursor = edit(d.prs.filter, d.cursor, k); d.prs.filter != filter {
@@ -877,6 +886,8 @@ func (d *dashboard) inputCursor() int {
 	d.clampCursor()
 	switch {
 	case d.prompt != noPrompt:
+	case d.cmd.open:
+		return 1 + d.cursor
 	case d.prs.open:
 		return d.cursor
 	case d.mode == searchMode:
@@ -901,6 +912,8 @@ func (d *dashboard) inputLine() (text, ghost string) {
 		return "", removeHint + " all listed workspaces"
 	case d.prompt != noPrompt:
 		return d.input, ""
+	case d.cmd.open:
+		return ":" + d.cmd.text, ""
 	case d.prs.open && d.prs.filter == "":
 		return "", "filter pull requests"
 	case d.prs.open:
@@ -1492,6 +1505,9 @@ func (d *dashboard) update(msg any) effect {
 			d.fail(effect{kind: kind, target: msg.target}, msg.err, "")
 			return effect{}
 		}
+		if q != nil && q.confirm {
+			return d.confirmed(msg)
+		}
 		d.holdFailure()
 		d.open(msg.kind)
 		d.asked, d.stopping, d.removal = msg.target, msg.pane, msg.removal
@@ -1573,7 +1589,7 @@ func (d *dashboard) holdFailure() {
 // Opening or leaving a prompt leaves the Vim keymap in NORMAL.
 func (d *dashboard) open(kind promptKind) {
 	d.prompt, d.input, d.help = kind, "", false
-	d.forcing, d.insert, d.seq = false, false, ""
+	d.forcing, d.insert, d.seq, d.cmd.open = false, false, "", false
 }
 
 // Says what failed and why, or for a warning its own words, then the end of
@@ -1603,12 +1619,11 @@ func (d *dashboard) fail(e effect, err error, output string) {
 func (d *dashboard) key(k key) effect {
 	// With actions waiting or running, ctrl-c asks first: quitting cancels
 	// the running one and drops the rest.
-	if k.name == "ctrl+c" && (len(d.queue) == 0 || d.prompt == quitPrompt) {
+	if k.name == "ctrl+c" && d.prompt == quitPrompt {
 		return effect{kind: "quit"}
 	}
 	if k.name == "ctrl+c" {
-		d.open(quitPrompt)
-		return effect{}
+		return d.cmdQuit()
 	}
 	if d.prompt == noPrompt && d.vim {
 		return d.vimKey(k)
@@ -1640,11 +1655,7 @@ func (d *dashboard) key(k key) effect {
 		case kind == removePrompt && d.removal.confirmed(input):
 			return effect{kind: "remove", target: d.asked, removal: d.removal}
 		case kind == renamePrompt:
-			name := strings.TrimSpace(input)
-			if name == "" || name == d.renaming.Name {
-				return effect{}
-			}
-			return effect{kind: "rename", target: d.renaming.ID, piID: d.renaming.PiID, rename: name}
+			return d.renameTo(d.renaming, input)
 		case kind == cleanPrompt && yes(input):
 			// One removal each, which checks again as it runs.
 			for _, e := range d.cleaning {
@@ -1691,7 +1702,7 @@ func (d *dashboard) listKey(k key) effect {
 		case d.input != "":
 			d.input = ""
 		default:
-			return effect{kind: "last"}
+			return d.cmdLeave()
 		}
 		return effect{}
 	case "enter":
@@ -1701,7 +1712,7 @@ func (d *dashboard) listKey(k key) effect {
 		case d.mode == nameMode:
 			name := d.input
 			d.setMode(promptMode)
-			return effect{kind: "new", target: name}
+			return d.newSession(name)
 		case d.mode == promptMode && strings.TrimSpace(d.input) != "" && d.peek.open:
 			// The panel's agent gets it, at once, rather than a new session.
 			switch {
@@ -1716,7 +1727,7 @@ func (d *dashboard) listKey(k key) effect {
 			// It is named in the queue, then created.
 			task := d.input
 			d.input = ""
-			return effect{kind: "new", prompt: task}
+			return d.newTask(task, false)
 		case isHeading(d.selected):
 			// On a heading, it folds or unfolds its group or directory.
 			d.toggleFold()
@@ -1731,7 +1742,7 @@ func (d *dashboard) listKey(k key) effect {
 		if d.mode == promptMode && strings.TrimSpace(d.input) != "" && !d.peek.open {
 			task := d.input
 			d.input = ""
-			return effect{kind: "new", prompt: task, noWorktree: true}
+			return d.newTask(task, true)
 		}
 	case "shift+enter":
 		if d.mode == promptMode {
@@ -1744,11 +1755,7 @@ func (d *dashboard) listKey(k key) effect {
 	case "ctrl+s":
 		d.toggleGrouping()
 	case "ctrl+l":
-		if d.cleaning = d.finished(); len(d.cleaning) == 0 {
-			d.notice = "no merged workspaces to remove"
-			return effect{}
-		}
-		d.open(cleanPrompt)
+		return d.cmdClean()
 	case "ctrl+t":
 		return d.togglePin()
 	case "ctrl+n":
@@ -1805,6 +1812,12 @@ func (d *dashboard) rowAction(name string, confirmForce bool) effect {
 	if !selected {
 		return effect{}
 	}
+	return d.actOn(r, name, confirmForce, false)
+}
+
+// rowAction on a row; with confirm (:stop!, :rm!) a stop or a safe removal
+// goes ahead without its prompt once its facts are in.
+func (d *dashboard) actOn(r row, name string, confirmForce, confirm bool) effect {
 	if j, busy := d.jobFor(r.ID); busy {
 		d.notice = "busy: " + j.label()
 		return effect{}
@@ -1817,7 +1830,14 @@ func (d *dashboard) rowAction(name string, confirmForce bool) effect {
 		}
 	}
 	if name == "ctrl+d" || name == "ctrl+x" {
-		d.pending = &promptRequest{key: name, target: r.ID, path: r.Path, piID: r.PiID, confirmForce: confirmForce}
+		// A confirmed request's key is no key press, so a second ctrl-d
+		// cannot turn it into a forced removal.
+		requestKey := name
+		if confirm {
+			requestKey = "confirm:" + name
+		}
+		d.pending = &promptRequest{key: requestKey, target: r.ID, path: r.Path, piID: r.PiID,
+			confirmForce: confirmForce, confirm: confirm}
 		return effect{kind: kind, target: r.ID, request: d.pending}
 	}
 	return effect{kind: kind, target: r.ID}
@@ -1872,24 +1892,70 @@ func (d *dashboard) toggleScope() effect {
 
 // The rename prompt for the selected session, starting from its name now.
 func (d *dashboard) startRename() {
-	r, selected := d.current()
-	if !selected {
-		return
-	}
-	if j, busy := d.jobFor(r.ID); busy {
-		d.notice = "busy: " + j.label()
-		return
-	}
-	if filepath.IsAbs(r.ID) {
-		d.notice = errNoPiSession.Error()
-		return
-	}
-	if strings.HasPrefix(r.ID, "%") && !validPiID.MatchString(r.PiID) {
-		d.notice = errNoPiID.Error()
+	r, ok := d.renamable()
+	if !ok {
 		return
 	}
 	d.open(renamePrompt)
 	d.renaming, d.input, d.cursor = r, r.Name, len(r.Name)
+}
+
+// The selected session, if it can be renamed; else a notice says why not.
+func (d *dashboard) renamable() (row, bool) {
+	r, selected := d.current()
+	if !selected {
+		return row{}, false
+	}
+	if j, busy := d.jobFor(r.ID); busy {
+		d.notice = "busy: " + j.label()
+		return row{}, false
+	}
+	if filepath.IsAbs(r.ID) {
+		d.notice = errNoPiSession.Error()
+		return row{}, false
+	}
+	if strings.HasPrefix(r.ID, "%") && !validPiID.MatchString(r.PiID) {
+		d.notice = errNoPiID.Error()
+		return row{}, false
+	}
+	return r, true
+}
+
+// What the rename prompt's enter does with its answer: nothing for an
+// empty or unchanged name.
+func (d *dashboard) renameTo(r row, name string) effect {
+	name = strings.TrimSpace(name)
+	if name == "" || name == r.Name {
+		return effect{}
+	}
+	return effect{kind: "rename", target: r.ID, piID: r.PiID, rename: name}
+}
+
+// A new session by name: name (no worktree), name@ or name@base.
+func (d *dashboard) newSession(name string) effect { return effect{kind: "new", target: name} }
+
+// A new session for a task, named in the queue, with a worktree or without.
+func (d *dashboard) newTask(task string, noWorktree bool) effect {
+	return effect{kind: "new", prompt: task, noWorktree: noWorktree}
+}
+
+// Ctrl-L: the clean-up prompt for every finished workspace.
+func (d *dashboard) cmdClean() effect {
+	if d.cleaning = d.finished(); len(d.cleaning) == 0 {
+		d.notice = "no merged workspaces to remove"
+		return effect{}
+	}
+	d.open(cleanPrompt)
+	return effect{}
+}
+
+// Ctrl-C: quits, but asks first while actions wait or run.
+func (d *dashboard) cmdQuit() effect {
+	if len(d.queue) == 0 {
+		return effect{kind: "quit"}
+	}
+	d.open(quitPrompt)
+	return effect{}
 }
 
 // Refreshes the list and its details now.

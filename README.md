@@ -33,8 +33,8 @@ session: nothing is created on disk, and `Ctrl-D` only forgets it.
 
 ## Dashboard
 
-Use **tmux prefix + <-** to toggle the dashboard. In Pi, press **<-** with an
-empty editor to return to it. The list uses Pi’s session name when available.
+Use **tmux prefix + <-** to open the dashboard, and `Esc` to go back. In Pi,
+press **<-** with an empty editor to return to it. The list uses Pi’s session name when available.
 
 | Key | Action |
 | --- | --- |
@@ -101,6 +101,7 @@ take text as usual, and `Esc` cancels them.
 | `gs` | Group by status or by directory (`Ctrl-S`) |
 | `za` | Fold or unfold the selected group or directory |
 | `R` | Refresh (`Ctrl-Y`) |
+| `:` | Command line (see below) |
 | `?` | Show the shortcuts |
 
 After `d`, the dashboard shows `d…` and waits up to 500 ms for a second `d`.
@@ -111,6 +112,38 @@ A `g` or `z` followed by any other key does nothing. In the pull request
 panel, `j`/`k` move, `Enter` opens in the browser, `/` or `i` types the
 filter, `Esc` clears the filter and then closes the panel, `p` closes it, and
 `R` reloads.
+
+`:` opens a command line in the input, also from the peek or the pull request
+panel. `Enter` runs it and `Esc` cancels it, both back to NORMAL; `up`/`down`
+recall earlier commands, and `Tab` completes a command's name, or a session's
+for `:open`, again for the next match. An unknown command or a wrong argument
+says so in the hint line. Commands act on the selected session unless they
+name one; those that need it say so on a heading or in the pull request panel.
+
+| Command | Action |
+| --- | --- |
+| `:new name`, `:new name@`, `:new name@base` | Create a session: without a worktree, or in one (as `o`); `:new` alone opens the name input |
+| `:task <task>`, `:task! <task>` | Start a task in a worktree (as `Enter`), or without one (`Alt-Enter`) |
+| `:open`, `:o` | Open or resume the session (`Enter`) |
+| `:open <name>` | Open or resume the session of that name, or the only one whose name it begins |
+| `:rename <name>`, `:ren` | Rename the session, without a prompt |
+| `:stop`, `:stop!` | Stop Pi, after the prompt (`x`); with `!`, at once |
+| `:remove`, `:rm`, `:rm!` | Remove, after the prompt (`d`); with `!`, at once, but only a safe removal |
+| `:clean`, `:clean!` | Remove every merged workspace that is not running, after the prompt (`Ctrl-L`); with `!`, at once |
+| `:shell`, `:sh` | Open a shell (`s`) |
+| `:pin` | Pin or unpin (`m`) |
+| `:prs` | Show or hide the pull request panel (`p`) |
+| `:project` | This project only or all projects (`P`) |
+| `:group`, `:group status`, `:group dir` | Group by status or by directory (`gs`), or choose |
+| `:refresh` | Refresh (`R`) |
+| `:help`, `:h` | Show the shortcuts and commands |
+| `:q` | Go back to the previous session, as `Esc` does; the dashboard keeps running |
+| `:q!` | Quit the dashboard (`Ctrl-C`), asking first while actions wait or run |
+
+A `!` skips the confirmation and nothing else. `:rm!` still makes every check a
+safe removal makes, and fails with the reason where `d` would only offer to
+force. Forcing a removal always takes its prompt (`dd`, or `Ctrl-D` in the
+prompt). Other commands refuse a `!`.
 
 Renaming changes both the Pi session name (as `/name` does) and the tmux session
 name; the branch, worktree and owner dashboard stay. Names follow the same rules
@@ -159,10 +192,12 @@ The plain `pimux` dashboard still lists everything, including manual Pi
 sessions, and tags sessions owned by a named dashboard with `@foo`, as does
 prefix + a.
 
-**prefix + <-** leaves any dashboard. From a session with an owner it opens
-that dashboard, starting it if needed. From any other pane it toggles the plain
-dashboard, or, while a named dashboard is running, offers a picker of the
-running dashboards, in a popup the same size as prefix + a's (fzf, or the
+Inside any dashboard, **prefix + <-** offers the dashboards in a picker, even
+when only the plain one runs, to switch to another; `Esc` (or `:q` with Vim
+keys) leaves a dashboard. From a session with an owner it opens that
+dashboard, starting it if needed. From any other pane it opens the plain
+dashboard, or, while a named dashboard is running, offers the picker of the
+running dashboards. The picker opens in a popup the same size as prefix + a's (fzf, or the
 built-in picker without it). `pimux dashboards` opens the same picker, or runs
 it in the terminal outside tmux. Pi’s **<-** returns to the owner dashboard, else the plain one,
 if running.

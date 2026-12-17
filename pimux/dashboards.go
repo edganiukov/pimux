@@ -76,14 +76,19 @@ func (a *app) dashboardEntries() ([]dashboardEntry, error) {
 	return entries, nil
 }
 
-// What prefix + Left runs: leave a dashboard from inside it, else go to the
-// dashboard owning the pane's session. From any other pane, offer the
-// running dashboards, or toggle the unnamed one while no named one runs.
+// What prefix + Left runs: inside a dashboard, offer the dashboards, even
+// if only the unnamed one runs, to pick another; else go to the dashboard
+// owning the pane's session. From any other pane, offer the running
+// dashboards, or toggle the unnamed one while no named one runs. Esc, or
+// :q in the Vim keymap, leaves a dashboard.
 func (a *app) toggle() error {
 	caller := a.callerPane()
 	if caller.Native {
-		a.lastSession()
-		return nil
+		entries, err := a.dashboardEntries()
+		if err != nil {
+			return err
+		}
+		return a.showEntries(entries)
 	}
 	if caller.Owner != "" {
 		a.name = caller.Owner

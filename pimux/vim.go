@@ -7,8 +7,8 @@ import "time"
 // reach the input; INSERT is the default keymap's input. Ctrl keys, arrows,
 // enter and esc work in both. Prompts take text as in the default keymap.
 //
-// Each NORMAL key names a command, and each command is a function, so that
-// a command line can later run the same commands by name.
+// Each NORMAL key names a command, and each command is a function, which
+// the command line (: in NORMAL, cmdline.go) runs too.
 
 const keymapOption = "@pimux-keys"
 
@@ -42,6 +42,10 @@ var commands = map[string]func(*dashboard) effect{
 	"fold":         (*dashboard).cmdFold,
 	"refresh":      (*dashboard).cmdRefresh,
 	"help":         (*dashboard).cmdHelp,
+	"command":      (*dashboard).cmdCommand,
+	"clean":        (*dashboard).cmdClean,
+	"leave":        (*dashboard).cmdLeave,
+	"quit":         (*dashboard).cmdQuit,
 }
 
 // NORMAL's keys and key sequences, and the commands they run.
@@ -51,6 +55,7 @@ var normalKeys = map[string]string{
 	"i": "insert", "a": "insert", "o": "name", "/": "search",
 	"d": "remove", "dd": "force-remove", "x": "stop", "r": "rename", "s": "shell", "m": "pin",
 	"p": "pulls", "P": "scope", "gs": "group", "za": "fold", "R": "refresh", "?": "help",
+	":": "command",
 }
 
 // The keys that begin a sequence: d waits for a second d, g and z for
@@ -61,6 +66,7 @@ var sequenceKeys = map[string]bool{"d": true, "g": true, "z": true}
 var panelCommands = map[string]bool{
 	"down": true, "up": true, "top": true, "bottom": true, "open": true, "insert": true,
 	"search": true, "pulls": true, "scope": true, "group": true, "refresh": true,
+	"command": true,
 }
 
 var vimKeys = [][2]string{
@@ -81,6 +87,12 @@ var vimKeys = [][2]string{
 	{"gs", "by status or by directory"},
 	{"za", "fold or unfold the group or directory"},
 	{"R", "refresh"},
+	{":", "command line: enter runs, tab completes, up/down recall, esc cancels"},
+	{":new", "[name, name@ or name@base], or the name input; :task[!] <task> (! no worktree)"},
+	{":o :ren", ":o [name] opens the selected session or the one named; :ren <name> renames it"},
+	{":stop :rm", "after the prompt; ! skips it (:rm! only if safe); :clean[!] the merged"},
+	{":sh :pin", "and :prs :project :refresh :h, as s m p P R ?; :group [status or dir]"},
+	{":q :q!", "go back to the previous session; quit the dashboard"},
 	{"esc", "back to NORMAL; then close the peek, end the search, or go back"},
 	{"ctrl-u", "clear the input, in INSERT"},
 	{"ctrl keys", "the default keymap's still work, as ctrl-l to clean up"},
@@ -99,13 +111,19 @@ func (d *dashboard) shortcuts() [][2]string {
 func (d *dashboard) setKeymap(value string) {
 	if on := value == "vim"; on != d.vim {
 		d.vim, d.insert, d.seq = on, false, ""
+		d.cmd.open, d.cmd.text = false, ""
 	}
 }
 
 // Whether the Vim keymap is in NORMAL with no prompt open.
-func (d *dashboard) normal() bool { return d.vim && !d.insert && d.prompt == noPrompt }
+func (d *dashboard) normal() bool {
+	return d.vim && !d.insert && !d.cmd.open && d.prompt == noPrompt
+}
 
 func (d *dashboard) vimKey(k key) effect {
+	if d.cmd.open {
+		return d.commandKey(k)
+	}
 	if d.insert {
 		return d.insertKey(k)
 	}
@@ -219,7 +237,7 @@ func (d *dashboard) normalEsc() effect {
 	case d.mode == nameMode:
 		d.setMode(promptMode)
 	default:
-		return effect{kind: "last"}
+		return d.cmdLeave()
 	}
 	return effect{}
 }
@@ -382,6 +400,9 @@ func (d *dashboard) cmdHelp() effect {
 // The hint while no prompt is open: the mode first, and in NORMAL a key
 // sequence begun.
 func (d *dashboard) vimHint() string {
+	if d.cmd.open {
+		return "COMMAND · enter run · tab complete · up/down history · esc cancel"
+	}
 	if d.insert {
 		switch {
 		case d.notice != "":

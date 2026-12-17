@@ -242,7 +242,7 @@ func (m *dashboardModel) frame() string {
 func (m *dashboardModel) cursorShape() string {
 	shape := ""
 	switch {
-	case m.d.vim && m.d.insert && m.d.prompt == noPrompt:
+	case m.d.vim && (m.d.insert || m.d.cmd.open) && m.d.prompt == noPrompt:
 		shape = "\x1b[6 q"
 	case m.d.vim:
 		shape = "\x1b[2 q"
@@ -540,7 +540,7 @@ func (m *dashboardModel) view() []string {
 	// past its end.
 	var field []string
 	atRow, atOff := 0, 0
-	if d.mode == promptMode && !(d.prs.open && d.prompt == noPrompt) && (d.prompt == noPrompt || d.prompt == failure) {
+	if d.mode == promptMode && !((d.prs.open || d.cmd.open) && d.prompt == noPrompt) && (d.prompt == noPrompt || d.prompt == failure) {
 		var lines []string
 		lines, atRow, atOff = wrapAt(input, d.inputCursor(), m.width-3)
 		start := min(max(len(lines)-taskLines, 0), atRow)

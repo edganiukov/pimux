@@ -2175,6 +2175,33 @@ fi
         self.wait_until(lambda: "✓ renamed task to vim-name" in self.screen(dashboard), "rename did not finish")
         self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{session_name}"), "vim-name")
 
+    def test_dashboard_vim_command_line(self):
+        pane = self.create_task()
+        dashboard = self.open_vim_dashboard()
+        self.wait_until(lambda: "❯ ▢ task" in self.screen(dashboard), "rows did not load")
+        # : opens the command line; an unknown command is a notice.
+        self.keys(dashboard, ":")
+        self.wait_until(lambda: "COMMAND · enter run" in self.screen(dashboard), ": did not open the command line")
+        self.keys(dashboard, "foo")
+        self.wait_until(lambda: "❯ :foo" in self.screen(dashboard), "the command did not show")
+        self.keys(dashboard, "Enter")
+        self.wait_until(lambda: "  NORMAL · not a command: foo" in self.screen(dashboard), "no notice")
+        # :rename renames the selected session, without a prompt.
+        self.keys(dashboard, ":ren cmd-name", "Enter")
+        self.wait_until(lambda: "✓ renamed task to cmd-name" in self.screen(dashboard), "rename did not finish")
+        self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{session_name}"), "cmd-name")
+        # :new name creates a session without a worktree.
+        (self.root / "pi.json").unlink(missing_ok=True)
+        self.keys(dashboard, ":new notes", "Enter")
+        self.assertEqual(self.wait_for_pi(), {"args": ["--name", "notes"], "cwd": str(self.repo)})
+        self.wait_until(lambda: "✓ created notes" in self.screen(dashboard), "no status line after creation")
+        self.assertFalse(self.worktree("notes").exists())
+        self.assertIsNone(self.switched())
+        # :q switches the client back, and the dashboard keeps running.
+        self.keys(dashboard, ":q", "Enter")
+        self.wait_until(lambda: self.switched() == ["switch-client", "-l"], ":q did not go back")
+        self.assertIn("NORMAL", self.screen(dashboard))
+
     def test_running_workspace_is_not_listed_twice(self):
         pane = self.create_task()
         self.assertEqual(self.listed_ids(), [pane])
@@ -4217,6 +4244,12 @@ while data := os.read(0, 4096):
         result = self.pimux("back", TMUX_PANE=dashboard)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.switched(), ["switch-client", "-l"])
+        # prefix + Left there offers the dashboards, even this one alone.
+        (self.root / "switch.json").unlink()
+        result = self.pimux("toggle", TMUX_PANE=dashboard)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(self.switched())
+        self.assertIn("dashboards --pick", self.recorded("display-popup")[-1])
 
     def test_dashboard_key_recovers_legacy_session_without_touching_siblings(self):
         old = self.open_dashboard()
@@ -4339,14 +4372,15 @@ while data := os.read(0, 4096):
         binding = next(line for line in self.tmux("list-keys", "-T", "prefix").splitlines()
                        if line.split()[3] == "Left")
         self.assertIn("run-shell -b", binding)
-        # run-shell has no TMUX_PANE, so the binding sets it for plain pimux,
-        # which opens the dashboard and from the dashboard goes back.
+        # run-shell has no TMUX_PANE, so the binding sets it for pimux, which
+        # opens the dashboard and from the dashboard offers the dashboards.
         command = shlex.split(binding)[-1]
         self.assertTrue(command.startswith("TMUX_PANE='#{pane_id}' "), command)
         dashboard = self.open_dashboard()
         self.tmux("run-shell", "-t", dashboard, command)
-        self.wait_until(lambda: self.switched() == ["switch-client", "-l"], "the key did not go back")
-        (self.root / "switch.json").unlink()
+        self.wait_until(lambda: self.recorded("display-popup") is not None, "the key did not offer the dashboards")
+        self.assertIn("dashboards --pick", self.recorded("display-popup")[-1])
+        self.assertIsNone(self.switched())
         self.tmux("run-shell", "-t", "%0", command)
         self.wait_until(lambda: self.switched() == ["switch-client", "-t", dashboard], "the key did not switch to it")
         self.tmux("set-option", "-g", "@pimux-native-key", "N")
@@ -4733,11 +4767,13 @@ echo y
                 result = self.pimux(*command, TMUX_PANE=pane)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.switched(), ["switch-client", "-t", named])
-        # From inside a dashboard the key goes back.
-        self.assertEqual(self.pimux("toggle", TMUX_PANE=named).returncode, 0)
-        self.assertEqual(self.switched(), ["switch-client", "-l"])
-        # Without an owner, the key offers the dashboards, here with fzf in a popup.
+        # From inside a dashboard the key offers the dashboards, to pick another.
         (self.root / "switch.json").unlink()
+        self.assertEqual(self.pimux("toggle", TMUX_PANE=named).returncode, 0)
+        self.assertIsNone(self.switched())
+        self.assertIn("dashboards --pick", self.recorded("display-popup")[-1])
+        (self.root / "display-popup.args").unlink()
+        # Without an owner, the key offers the dashboards, here with fzf in a popup.
         self.tmux("run-shell", "-t", "%0", binding)
         popup = self.recorded("display-popup")
         self.assertIsNotNone(popup)
