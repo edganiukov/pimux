@@ -159,22 +159,21 @@ func TestDashboardPullRequestPanel(t *testing.T) {
 		t.Fatalf("closed, esc = %+v", e)
 	}
 
-	// Without a row selected, the dashboard's own project.
+	// Without a session selected, nothing opens: no row, a group heading,
+	// or by directory a directory heading.
 	d = loadedDashboard()
-	d.a.dir = "/home/me/repo"
-	typeText(d, "/zz")
-	press(d, "enter") // nothing
-	d.setMode(promptMode)
 	d.selected = ""
-	if e := press(d, "ctrl+e"); e.pulls != (prTarget{dir: "/home/me/repo"}) || d.prs.title() != "pull requests · repo" {
-		t.Fatalf("no row = %+v", e)
+	if e := press(d, "ctrl+e"); e.kind != "" || d.prs.open || d.notice == "" {
+		t.Fatalf("no row = %+v, %q", e, d.notice)
 	}
-	// By directory, a directory heading's project.
-	d = loadedDashboard()
+	d.selected = "group:Working"
+	if e := press(d, "ctrl+e"); e.kind != "" || d.prs.open {
+		t.Fatalf("group heading = %+v", e)
+	}
 	press(d, "ctrl+s")
 	d.selected = "dir:/src/site"
-	if e := press(d, "ctrl+e"); e.pulls != (prTarget{dir: "/src/site"}) {
-		t.Fatalf("heading = %+v", e)
+	if e := press(d, "ctrl+e"); e.kind != "" || d.prs.open {
+		t.Fatalf("directory heading = %+v", e)
 	}
 }
 
@@ -314,8 +313,8 @@ func TestDashboardPullRequestTargets(t *testing.T) {
 		{"%2", prTarget{dir: "/src/site"}},
 		{"/repo/.worktrees/old", prTarget{dir: "/repo", branch: "old"}},
 		{"$4", prTarget{dir: "/repo"}},
-		{"group:Working", prTarget{dir: "/home/me/repo"}},
-		{"", prTarget{dir: "/home/me/repo"}},
+		{"group:Working", prTarget{}},
+		{"", prTarget{}},
 	} {
 		d := &dashboard{a: app{dir: "/home/me/repo"}}
 		d.update(d.refresh(false))

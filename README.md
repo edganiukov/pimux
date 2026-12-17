@@ -45,7 +45,7 @@ empty editor to return to it. The list uses Pi’s session name when available.
 | `Ctrl-N` | Create a session by name: `name` (no worktree), `name@` or `name@base` (worktree) |
 | `Ctrl-O` | Open a shell in the worktree |
 | `Ctrl-R` | Rename the session: edit its name, then `Enter` |
-| `Ctrl-E` | Show the selected worktree's pull requests, else the open ones of the row's project (or the dashboard's); again to close |
+| `Ctrl-E` | On a session, show its worktree's pull requests, else its project's open ones; again to close |
 | `Ctrl-Y` | Refresh the list, Git changes and pull requests now |
 | `Ctrl-X`, then `y` and `Enter` | Stop Pi and keep the worktree and branch under Not running |
 | `Ctrl-D` | Remove a managed worktree and branch, or forget an unmanaged/manual session from pimux; confirm with `y`/`yes` (or the workspace name), then `Enter` |
@@ -56,10 +56,10 @@ empty editor to return to it. The list uses Pi’s session name when available.
 `Ctrl-E` opens a panel under the list, where the peek shows, with pull
 requests as `gh pr list` in the project's main checkout reports them. On a
 worktree's row, live or stopped, it lists the 32 newest pull requests for
-that worktree's branch, in any state. On any other row (the main checkout, a
-session without a worktree, a shell), a directory heading or no selection,
-it lists the project's 32 newest open pull requests (drafts included, from
-any author). Each line has the number, the title, and at the end the checks
+that worktree's branch, in any state. On any other session (the main
+checkout, a session without a worktree, a shell), it lists the project's 32
+newest open pull requests (drafts included, from any author). On a heading it
+does nothing. Each line has the number, the title, and at the end the checks
 (`✓`, `✗`, `…`) and `draft` or the review state, or `merged` / `closed`. The
 panel keeps the project and branch it opened on. While it is
 open, typing filters it by number and title, `up`/`down` select, `Enter` opens

@@ -3549,9 +3549,10 @@ time.sleep(600)
         self.assertIn("? for shortcuts", self.screen(dashboard))
 
     def test_dashboard_lists_open_pull_requests(self):
-        # Without gh.json the stub fails as gh does when not logged in.
-        dashboard = self.open_dashboard()
+        # Ctrl-E needs a session: one in the main checkout lists the project's.
+        dashboard = self.open_session_dashboard()
         self.keys(dashboard, "C-e")
+        # Without gh.json the stub fails as gh does when not logged in.
         self.wait_until(lambda: "  gh is not authenticated: run gh auth login\n" in self.screen(dashboard),
                         "the gh error did not show")
         screen = self.screen(dashboard)
@@ -3587,6 +3588,22 @@ time.sleep(600)
         self.wait_until(lambda: "· 2 open" in self.screen(dashboard), "ctrl-e did not open the panel")
         self.keys(dashboard, "C-e")
         self.wait_until(lambda: "pull requests" not in self.screen(dashboard), "ctrl-e did not close the panel")
+
+    def open_session_dashboard(self, **env):
+        """A dashboard with a session in the main checkout, selected."""
+        result = self.pimux("new", "notes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_for_pi()
+        dashboard = self.open_dashboard(**env)
+        self.until_refreshed(dashboard, lambda: "❯ ▢ notes" in self.screen(dashboard), "the session did not show")
+        return dashboard
+
+    def test_dashboard_pull_requests_without_a_session_do_nothing(self):
+        dashboard = self.open_dashboard()
+        self.keys(dashboard, "C-e")
+        self.wait_until(lambda: "select a session for its pull requests" in self.screen(dashboard),
+                        "ctrl-e without a session did not say why")
+        self.assertNotIn("pull requests ·", self.screen(dashboard))
 
     def test_dashboard_pull_requests_follow_the_selected_worktree(self):
         # A worktree on branch task, and a session in the main checkout.
@@ -3637,7 +3654,7 @@ time.sleep(600)
             (tools / tool).symlink_to(shutil.which(tool))
         path = f"{self.bin}:{tools}"
         self.tmux("set-environment", "-g", "PATH", path)
-        dashboard = self.open_dashboard(PATH=path)
+        dashboard = self.open_session_dashboard(PATH=path)
         self.keys(dashboard, "C-e")
         self.wait_until(lambda: "  gh not found: install the GitHub CLI to list pull requests\n" in self.screen(dashboard),
                         "the missing gh did not show")

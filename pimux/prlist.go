@@ -222,20 +222,21 @@ func (v *prView) clamp() {
 // finds it; on any other row its project's open ones, as on a directory
 // heading, and with nothing selected the dashboard's. It closes the peek.
 func (d *dashboard) openPulls() effect {
-	t := prTarget{dir: d.a.dir}
-	if r, ok := d.current(); ok {
-		t.dir = cmp.Or(r.Root, t.dir)
-		// A session's own row, a new session's and the main checkout's have
-		// no branch of their own.
-		if r.Path != "" && r.Path != r.Root && !strings.HasPrefix(r.ID, "$") && !strings.HasPrefix(r.ID, "new:") {
-			if c, known := d.changes[r.Path]; known && c.main != "" {
-				t.branch = c.branch
-			} else {
-				t.path = r.Path
-			}
+	// Only a session has a project and maybe a branch; a heading has neither.
+	r, ok := d.current()
+	if !ok {
+		d.notice = "select a session for its pull requests"
+		return effect{}
+	}
+	t := prTarget{dir: cmp.Or(r.Root, d.a.dir)}
+	// A session's own row, a new session's and the main checkout's have
+	// no branch of their own.
+	if r.Path != "" && r.Path != r.Root && !strings.HasPrefix(r.ID, "$") && !strings.HasPrefix(r.ID, "new:") {
+		if c, known := d.changes[r.Path]; known && c.main != "" {
+			t.branch = c.branch
+		} else {
+			t.path = r.Path
 		}
-	} else if root, ok := strings.CutPrefix(d.selected, "dir:"); ok && root != "" {
-		t.dir = root
 	}
 	d.peek.open, d.help = false, false
 	d.prs = prView{open: true, prTarget: t, name: tildeBase(t.dir), height: d.prs.height}
