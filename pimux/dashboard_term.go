@@ -374,6 +374,8 @@ func parseEvent(b []byte, timedOut bool) (any, int) {
 			return key{name: "end"}, end + 1
 		case "[3~":
 			return key{name: "delete"}, end + 1
+		case "[Z":
+			return key{name: "shift+tab"}, end + 1
 		case "[I":
 			return focusIn{}, end + 1
 		case "[200~":
@@ -431,6 +433,9 @@ func extendedKey(seq string) any {
 	}
 	if code == '\r' && mod == 2 {
 		return key{name: "shift+enter"}
+	}
+	if code == '\t' && mod == 2 {
+		return key{name: "shift+tab"}
 	}
 	event, _ := parseEvent([]byte(string(rune(code))), true)
 	if k, ok := event.(key); ok && (mod-1)&2 != 0 {
@@ -573,6 +578,11 @@ func (m *dashboardModel) view() []string {
 			indent = boldStyle.render("❯") + " "
 		}
 		field[i] = indent + field[i]
+	}
+	// The command line's completions, Vim's wildmenu, just above it.
+	if d.cmd.open && d.cmd.menu && d.prompt == noPrompt {
+		line := d.cmd.menuLine(m.width-2, dimStyle.render, (boldStyle + ";" + selectStyle).render)
+		bottom = append(bottom, "  "+clip(line, m.width-2))
 	}
 	rule := ruleStyle.render(strings.Repeat("─", m.width))
 	bottom = append(bottom, rule)

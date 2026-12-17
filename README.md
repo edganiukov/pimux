@@ -115,8 +115,10 @@ filter, `Esc` clears the filter and then closes the panel, `p` closes it, and
 
 `:` opens a command line in the input, also from the peek or the pull request
 panel. `Enter` runs it and `Esc` cancels it, both back to NORMAL; `up`/`down`
-recall earlier commands, and `Tab` completes a command's name, or a session's
-for `:open`, again for the next match. An unknown command or a wrong argument
+recall earlier commands, and `Tab` completes a command's name, a session's for
+`:open`, or `status`/`dir` for `:group`. With several matches, `Tab` lists them
+in a line above the input: `Tab`/`->` and `Shift-Tab`/`<-` pick one, `Enter`
+takes it without running, and `Esc` puts back what you typed. An unknown command or a wrong argument
 says so in the hint line. Commands act on the selected session unless they
 name one; those that need it say so on a heading or in the pull request panel.
 

@@ -8,8 +8,9 @@ import (
 
 // The Vim keymap's command line: : in NORMAL opens it in the input, where
 // it is edited as in INSERT. Enter runs it, esc cancels it, up and down
-// recall earlier commands, and tab completes a command's name, or a
-// session's for :open. Running it, or failing to, goes back to NORMAL; a
+// recall earlier commands, and tab completes a command's name, a session's
+// for :open, or :group's grouping. With several, the completions show in a
+// line above the input, Vim's wildmenu, to pick from. Running it, or failing to, goes back to NORMAL; a
 // mistake is a notice in the hint.
 //
 // Commands run the NORMAL keys' functions (vim.go) and the dashboard's
@@ -24,8 +25,11 @@ type cmdLine struct {
 	history []string // run so far, the most recent first
 	recall  int      // the history entry shown, or -1 for the draft
 	draft   string   // what was typed before recalling
-	tabs    []string // the completions tab cycles through
-	tab     int      // the one shown
+	menu    bool     // the completions are shown, to pick from
+	stem    string   // the text before the word completed
+	words   []string // the completions, each after stem
+	tab     int      // the one picked
+	before  string   // the text before tab, for esc
 }
 
 // What a command takes after its name.
@@ -119,22 +123,22 @@ func findCommand(name string) (exCommand, bool) {
 
 // : in NORMAL.
 func (d *dashboard) cmdCommand() effect {
-	d.cmd.open, d.cmd.text, d.cmd.recall, d.cmd.tabs = true, "", -1, nil
+	d.cmd.open, d.cmd.text, d.cmd.recall, d.cmd.menu = true, "", -1, false
 	d.help, d.cursor = false, 0
 	return effect{}
 }
 
 // Closes the command line, back to NORMAL.
 func (d *dashboard) closeCommand() {
-	d.cmd.open, d.cmd.text, d.cmd.tabs = false, "", nil
+	d.cmd.open, d.cmd.text, d.cmd.menu = false, "", false
 	d.insert = false
 	d.cursor = len(d.field())
 }
 
 // A key while the command line is open.
 func (d *dashboard) commandKey(k key) effect {
-	if k.name != "ctrl+i" {
-		d.cmd.tabs = nil
+	if d.cmd.menu && d.menuKey(k) {
+		return effect{}
 	}
 	switch k.name {
 	case "esc":
@@ -152,7 +156,9 @@ func (d *dashboard) commandKey(k key) effect {
 	case "up", "down":
 		d.recallCommand(k.name == "up")
 	case "ctrl+i":
-		d.complete()
+		d.complete(1)
+	case "shift+tab":
+		d.complete(-1)
 	case "shift+enter", "alt+enter":
 	default:
 		// A command is one line.
@@ -211,44 +217,131 @@ func (d *dashboard) recallCommand(up bool) {
 	d.cursor = len(c.text)
 }
 
-// Tab: the first command or session name the text begins, then the next
-// on each tab.
-func (d *dashboard) complete() {
+// Tab, or shift-tab: a single completion fills in; several show, the first
+// (shift-tab: the last) picked and filled in.
+func (d *dashboard) complete(by int) {
 	c := &d.cmd
-	if len(c.tabs) > 0 && c.text == c.tabs[c.tab] {
-		c.tab = (c.tab + 1) % len(c.tabs)
-	} else {
-		c.tabs, c.tab = d.completions(c.text), 0
+	stem, words := d.completions(c.text)
+	switch len(words) {
+	case 0:
+		d.notice = "no completions"
+		return
+	case 1:
+		c.text = stem + words[0]
+	default:
+		c.menu, c.stem, c.words, c.before = true, stem, words, c.text
+		c.tab = 0
+		if by < 0 {
+			c.tab = len(words) - 1
+		}
+		c.text = stem + words[c.tab]
 	}
-	if len(c.tabs) > 0 {
-		c.text = c.tabs[c.tab]
-		d.cursor = len(c.text)
-	}
+	d.cursor = len(c.text)
 }
 
-// The command lines tab offers for a text: the commands it begins, or for
-// :open the sessions whose name begins its argument.
-func (d *dashboard) completions(text string) []string {
-	var out []string
+// A key while the completions show: tab or → picks the next, shift-tab or
+// ← the previous, enter takes the one picked and esc the text before tab,
+// both without running it. Other keys take the text as it is and go on as
+// usual. Whether the key is done with.
+func (d *dashboard) menuKey(k key) bool {
+	c := &d.cmd
+	switch k.name {
+	case "ctrl+i", "right", "shift+tab", "left":
+		by := 1
+		if k.name == "shift+tab" || k.name == "left" {
+			by = len(c.words) - 1
+		}
+		c.tab = (c.tab + by) % len(c.words)
+		c.text = c.stem + c.words[c.tab]
+	case "esc":
+		c.menu, c.text = false, c.before
+	case "enter":
+		c.menu = false
+	default:
+		c.menu = false
+		return false
+	}
+	d.cursor = len(c.text)
+	return true
+}
+
+// What tab offers for a text: the commands it begins, for :open the
+// sessions whose name begins its argument, and for :group its groupings;
+// each follows the stem.
+func (d *dashboard) completions(text string) (stem string, words []string) {
 	if !strings.ContainsAny(text, " !") {
 		for _, c := range exCommands {
 			if strings.HasPrefix(c.names[0], text) {
-				out = append(out, c.names[0])
+				words = append(words, c.names[0])
 			}
 		}
-		return out
+		return "", words
 	}
 	head, prefix, _ := strings.Cut(text, " ")
-	if head != "open" && head != "o" || strings.Contains(strings.TrimSpace(prefix), " ") {
-		return nil
+	prefix = strings.TrimLeft(prefix, " ")
+	if strings.Contains(prefix, " ") {
+		return "", nil
 	}
-	prefix = strings.TrimSpace(prefix)
-	for _, r := range d.sessionRows() {
-		if line := head + " " + r.Name; strings.HasPrefix(r.Name, prefix) && !slices.Contains(out, line) {
-			out = append(out, line)
+	var all []string
+	switch head {
+	case "open", "o":
+		for _, r := range d.sessionRows() {
+			all = append(all, r.Name)
+		}
+	case "group":
+		all = []string{"status", "dir"}
+	}
+	for _, word := range all {
+		if strings.HasPrefix(word, prefix) && !slices.Contains(words, word) {
+			words = append(words, word)
 		}
 	}
-	return out
+	return head + " ", words
+}
+
+// The completions' line, for a width: the words two spaces apart, the
+// picked one in the selection's colour, scrolled to keep it in view, with < and > where
+// words are cut off. It needs at least one word.
+func (c *cmdLine) menuLine(width int, plain, picked func(string) string) string {
+	w := func(s string) int { return narrow.StringWidth(s) }
+	total := 0
+	for i, word := range c.words {
+		total += w(word) + 2*min(i, 1)
+	}
+	start, end := 0, len(c.words)
+	if total > width {
+		// From the picked word, as many to the right, then to the left, as
+		// fit beside both markers.
+		room := width - 4
+		start, end = c.tab, c.tab+1
+		used := w(c.words[c.tab])
+		for end < len(c.words) && used+2+w(c.words[end]) <= room {
+			used += 2 + w(c.words[end])
+			end++
+		}
+		for start > 0 && used+2+w(c.words[start-1]) <= room {
+			used += 2 + w(c.words[start-1])
+			start--
+		}
+	}
+	var b strings.Builder
+	if start > 0 {
+		b.WriteString(plain("< "))
+	}
+	for i := start; i < end; i++ {
+		if i > start {
+			b.WriteString(plain("  "))
+		}
+		if i == c.tab {
+			b.WriteString(picked(c.words[i]))
+		} else {
+			b.WriteString(plain(c.words[i]))
+		}
+	}
+	if end < len(c.words) {
+		b.WriteString(plain(" >"))
+	}
+	return b.String()
 }
 
 // The sessions :open can open, whatever the search: the rows in scope,

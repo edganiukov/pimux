@@ -87,7 +87,7 @@ var vimKeys = [][2]string{
 	{"gs", "by status or by directory"},
 	{"za", "fold or unfold the group or directory"},
 	{"R", "refresh"},
-	{":", "command line: enter runs, tab completes, up/down recall, esc cancels"},
+	{":", "command line: enter runs, tab lists completions (←/→ pick), up/down recall"},
 	{":new", "[name, name@ or name@base], or the name input; :task[!] <task> (! no worktree)"},
 	{":o :ren", ":o [name] opens the selected session or the one named; :ren <name> renames it"},
 	{":stop :rm", "after the prompt; ! skips it (:rm! only if safe); :clean[!] the merged"},
@@ -400,7 +400,12 @@ func (d *dashboard) cmdHelp() effect {
 // The hint while no prompt is open: the mode first, and in NORMAL a key
 // sequence begun.
 func (d *dashboard) vimHint() string {
-	if d.cmd.open {
+	switch {
+	case d.cmd.open && d.cmd.menu:
+		return "COMMAND · ←/→ select · enter accept · esc back"
+	case d.cmd.open && d.notice != "":
+		return "COMMAND · " + d.notice
+	case d.cmd.open:
 		return "COMMAND · enter run · tab complete · up/down history · esc cancel"
 	}
 	if d.insert {

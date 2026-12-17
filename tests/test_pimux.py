@@ -2202,6 +2202,35 @@ fi
         self.wait_until(lambda: self.switched() == ["switch-client", "-l"], ":q did not go back")
         self.assertIn("NORMAL", self.screen(dashboard))
 
+    def test_dashboard_vim_command_line_completions(self):
+        self.create_task()
+        (self.root / "pi.json").unlink()
+        result = self.run_script("pimux-new.sh", "task2@")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_for_pi()
+        dashboard = self.open_vim_dashboard()
+        self.until_refreshed(dashboard, lambda: "▢ task2" in self.screen(dashboard), "rows did not load")
+        # Tab lists the sessions the prefix begins, above the input, the first picked.
+        self.keys(dashboard, ":o ta", "Tab")
+        self.wait_until(lambda: "COMMAND · ←/→ select · enter accept · esc back" in self.screen(dashboard),
+                        "no completions")
+        screen = self.screen(dashboard)
+        listed = re.search(r"\n  (\S+)  (\S+)\n─+\n❯ :o (\S+)", screen)
+        self.assertIsNotNone(listed, screen)
+        self.assertEqual(sorted(listed.group(1, 2)), ["task", "task2"])
+        self.assertEqual(listed.group(3), listed.group(1))
+        # Right picks the next; enter takes it without running, a second enter opens it.
+        second = listed.group(2)
+        self.keys(dashboard, "Right")
+        self.wait_until(lambda: "❯ :o " + second + "\n" in self.screen(dashboard), "right did not pick the next")
+        self.keys(dashboard, "Enter")
+        self.wait_until(lambda: "COMMAND · enter run" in self.screen(dashboard), "enter did not take it")
+        self.assertIsNone(self.switched())
+        self.keys(dashboard, "Enter")
+        self.wait_until(lambda: self.switched() is not None, "enter did not open it")
+        target = self.switched()[-1]
+        self.assertEqual(self.tmux("display-message", "-p", "-t", target, "#{session_name}"), second)
+
     def test_running_workspace_is_not_listed_twice(self):
         pane = self.create_task()
         self.assertEqual(self.listed_ids(), [pane])

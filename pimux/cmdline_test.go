@@ -14,6 +14,14 @@ func command(d *dashboard, line string) effect {
 	return press(d, "enter")
 }
 
+func TestShiftTabKey(t *testing.T) {
+	for _, seq := range []string{"\x1b[Z", "\x1b[9;2u", "\x1b[27;2;9~"} {
+		if events, _ := parseInput([]byte(seq), false); len(events) != 1 || events[0] != (key{name: "shift+tab"}) {
+			t.Errorf("%q = %v", seq, events)
+		}
+	}
+}
+
 func TestParseCommand(t *testing.T) {
 	for _, tc := range []struct {
 		line, name string
@@ -110,28 +118,124 @@ func TestCommandLineHistoryAndCompletion(t *testing.T) {
 			t.Fatalf("%s: %q", step.key, d.cmd.text)
 		}
 	}
-	// Tab completes a command, and cycles through several.
-	press(d, "ctrl+i")
-	if d.cmd.text != "group" {
-		t.Fatalf("tab = %q", d.cmd.text)
+	press(d, "esc")
+}
+
+// The completions shown, as the words and the one picked.
+func menu(d *dashboard) string {
+	if !d.cmd.menu {
+		return ""
+	}
+	words := slices.Clone(d.cmd.words)
+	words[d.cmd.tab] = "[" + words[d.cmd.tab] + "]"
+	return strings.Join(words, " ")
+}
+
+func TestCommandLineCompletion(t *testing.T) {
+	d := vimDashboard()
+	typeKeys(d, ":")
+	// One: it fills in, with no list.
+	typeKeys(d, "gr")
+	if press(d, "ctrl+i"); d.cmd.text != "group" || d.cmd.menu || d.cursor != 5 {
+		t.Fatalf("one: %q %v", d.cmd.text, d.cmd.menu)
+	}
+	// None: a notice, the text as it was.
+	press(d, "ctrl+u")
+	typeKeys(d, "zz")
+	if press(d, "ctrl+i"); d.cmd.text != "zz" || d.cmd.menu || d.hint() != "COMMAND · no completions" {
+		t.Fatalf("none: %q %q", d.cmd.text, d.hint())
+	}
+	// Several: listed, the first picked and filled in.
+	press(d, "ctrl+u")
+	typeKeys(d, "p")
+	if press(d, "ctrl+i"); menu(d) != "[pin] prs project" || d.cmd.text != "pin" ||
+		d.hint() != "COMMAND · ←/→ select · enter accept · esc back" {
+		t.Fatalf("several: %q %q %q", menu(d), d.cmd.text, d.hint())
+	}
+	// Tab and → go on, shift-tab and ← back, wrapping round.
+	for _, step := range []struct{ key, menu string }{
+		{"ctrl+i", "pin [prs] project"}, {"right", "pin prs [project]"}, {"ctrl+i", "[pin] prs project"},
+		{"shift+tab", "pin prs [project]"}, {"left", "pin [prs] project"}, {"left", "[pin] prs project"},
+	} {
+		press(d, step.key)
+		if menu(d) != step.menu || d.cmd.text != d.cmd.words[d.cmd.tab] || d.cursor != len(d.cmd.text) {
+			t.Fatalf("%s: %q %q", step.key, menu(d), d.cmd.text)
+		}
+	}
+	// Esc puts back the text before tab; the command line stays.
+	if press(d, "esc"); d.cmd.menu || !d.cmd.open || d.cmd.text != "p" {
+		t.Fatalf("esc: %v %v %q", d.cmd.menu, d.cmd.open, d.cmd.text)
+	}
+	// Enter takes the one picked without running; a second enter runs it.
+	press(d, "ctrl+i", "right")
+	if e := press(d, "enter"); e.kind != "" || d.cmd.menu || !d.cmd.open || d.cmd.text != "prs" {
+		t.Fatalf("enter: %+v %q", e, d.cmd.text)
+	}
+	if e := press(d, "enter"); e.kind != "prs" || d.cmd.open {
+		t.Fatalf("second enter: %+v", e)
+	}
+	press(d, "esc")
+	// Shift-tab first picks the last.
+	typeKeys(d, ":")
+	typeKeys(d, "p")
+	if press(d, "shift+tab"); menu(d) != "pin prs [project]" {
+		t.Fatalf("shift-tab: %q", menu(d))
+	}
+	// Typing takes the text and goes on; so does backspace.
+	typeKeys(d, "x")
+	if d.cmd.menu || d.cmd.text != "projectx" {
+		t.Fatalf("typed: %v %q", d.cmd.menu, d.cmd.text)
 	}
 	press(d, "ctrl+u")
 	typeKeys(d, "p")
-	for _, want := range []string{"pin", "prs", "project", "pin"} {
-		if press(d, "ctrl+i"); d.cmd.text != want {
-			t.Fatalf("tab = %q, want %q", d.cmd.text, want)
-		}
+	press(d, "ctrl+i", "backspace")
+	if d.cmd.menu || d.cmd.text != "pi" {
+		t.Fatalf("backspace: %v %q", d.cmd.menu, d.cmd.text)
 	}
-	// And a session's name, for :open.
+	// Up and down close it, and recall.
+	d.cmd.history = []string{"help"}
 	press(d, "ctrl+u")
+	typeKeys(d, "p")
+	press(d, "ctrl+i")
+	if press(d, "up"); d.cmd.menu || d.cmd.text != "help" {
+		t.Fatalf("up: %v %q", d.cmd.menu, d.cmd.text)
+	}
+	if press(d, "down"); d.cmd.text != "pin" {
+		t.Fatalf("down: %q", d.cmd.text)
+	}
+	// Session names for :open, and the groupings for :group.
+	press(d, "ctrl+u")
+	typeKeys(d, "o ")
+	if press(d, "ctrl+i"); menu(d) != "[fix-auth] docs old shell" || d.cmd.text != "o fix-auth" {
+		t.Fatalf("open: %q %q", menu(d), d.cmd.text)
+	}
+	press(d, "esc", "ctrl+u")
 	typeKeys(d, "o d")
-	if press(d, "ctrl+i"); d.cmd.text != "o docs" {
-		t.Fatalf("tab = %q", d.cmd.text)
+	if press(d, "ctrl+i"); d.cmd.menu || d.cmd.text != "o docs" {
+		t.Fatalf("open d: %q", d.cmd.text)
 	}
 	press(d, "ctrl+u")
-	typeKeys(d, "zz")
-	if press(d, "ctrl+i"); d.cmd.text != "zz" {
-		t.Fatalf("tab = %q", d.cmd.text)
+	typeKeys(d, "group ")
+	if press(d, "ctrl+i", "right"); menu(d) != "status [dir]" || d.cmd.text != "group dir" {
+		t.Fatalf("group: %q %q", menu(d), d.cmd.text)
+	}
+}
+
+func TestCommandLineMenuLine(t *testing.T) {
+	c := cmdLine{words: []string{"alpha", "beta", "gamma", "delta", "epsilon"}}
+	plain := func(s string) string { return s }
+	picked := func(s string) string { return "[" + s + "]" }
+	if got := c.menuLine(80, plain, picked); got != "[alpha]  beta  gamma  delta  epsilon" {
+		t.Fatalf("wide: %q", got)
+	}
+	// Narrow, it scrolls to keep the picked one in view, marking the cuts.
+	for tab, want := range []string{
+		"[alpha]  beta >", "< [beta]  gamma >", "< [gamma]  delta >", "< [delta]  epsilon", "< delta  [epsilon]",
+	} {
+		c.tab = tab
+		if got := c.menuLine(18, plain, picked); got != want {
+			t.Fatalf("narrow %d: %q, want %q", tab, got, want)
+		}
 	}
 }
 
@@ -346,6 +450,56 @@ func TestCommandLineView(t *testing.T) {
 	if _, plain, x := viewLines(t, m); x != 8 || !slices.Contains(plain, "❯ :ren x") ||
 		!slices.Contains(plain, "  COMMAND · enter run · tab complete · up/down history · esc cancel") {
 		t.Fatalf("screen: cursor %d\n%s", x, strings.Join(plain, "\n"))
+	}
+	// Tab's completions take a line above the input, from the list.
+	press(&m.d, "ctrl+u")
+	typeKeys(&m.d, "p")
+	_, before, _ := viewLines(t, m)
+	press(&m.d, "ctrl+i", "right")
+	styled, plain, _ := viewLines(t, m)
+	rule := slices.Index(plain, "❯ :prs") - 1
+	if rule < 1 || plain[rule-1] != "  pin  prs  project" || slices.Index(before, "❯ :p")-1 != rule ||
+		!strings.Contains(styled[rule-1], (boldStyle+";"+selectStyle).render("prs")) ||
+		!slices.Contains(plain, "  COMMAND · ←/→ select · enter accept · esc back") {
+		t.Fatalf("menu:\n%s", strings.Join(plain, "\n"))
+	}
+	// The list gives up the line: at a height where its last row is just
+	// above the input, it goes.
+	for m.height = 12; m.height < 40; m.height++ {
+		press(&m.d, "esc")
+		_, before, _ := viewLines(t, m)
+		if r := slices.Index(before, "❯ :p") - 1; strings.Contains(before[r-1], "○ shell") {
+			break
+		}
+		press(&m.d, "ctrl+i")
+	}
+	press(&m.d, "ctrl+i")
+	if _, after, _ := viewLines(t, m); m.height == 40 || strings.Contains(strings.Join(after, "\n"), "○ shell") {
+		t.Fatalf("height %d: the list kept its last row", m.height)
+	}
+	m.height = 40
+	press(&m.d, "right")
+	// Narrow, it scrolls, with < and >; with the peek or the pull request
+	// panel open too.
+	m.width = 16
+	if _, plain, _ := viewLines(t, m); !slices.Contains(plain, "  pin  prs >") {
+		t.Fatalf("narrow:\n%s", strings.Join(plain, "\n"))
+	}
+	press(&m.d, "right")
+	if _, plain, _ := viewLines(t, m); !slices.Contains(plain, "  < project") {
+		t.Fatalf("narrow last:\n%s", strings.Join(plain, "\n"))
+	}
+	m.width = 70
+	press(&m.d, "esc", "esc")
+	for _, open := range []string{"l", "p"} {
+		typeKeys(&m.d, open)
+		typeKeys(&m.d, ":")
+		typeKeys(&m.d, "p")
+		press(&m.d, "ctrl+i")
+		if _, plain, _ := viewLines(t, m); !slices.Contains(plain, "  pin  prs  project") || !slices.Contains(plain, "❯ :pin") {
+			t.Fatalf("%s:\n%s", open, strings.Join(plain, "\n"))
+		}
+		press(&m.d, "esc", "esc", "esc")
 	}
 	// The help lists the commands.
 	press(&m.d, "esc")
