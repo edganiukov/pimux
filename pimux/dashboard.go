@@ -333,6 +333,7 @@ func (t *transcript) last() string {
 type promptRequest struct {
 	key, target, path, piID string
 	force                   bool
+	confirmForce            bool // the Vim keymap's dd: the force removal prompt
 }
 
 // Query and action results, handed back to the dashboard.
@@ -343,6 +344,7 @@ type (
 		skipped  bool     // not visible
 		defaults []string // new sessions' model and effort, from Pi's settings
 		gone     []string // pinned workspaces no longer there
+		keymap   *string  // @pimux-keys, read on an explicit refresh
 	}
 	scopeResult struct {
 		main string
@@ -426,6 +428,14 @@ type dashboard struct {
 	prs      prView // the pull request panel, in the peek's place
 	prSerial int    // pull request fetches so far, to tell the newest
 	hidden   bool   // no client showed the dashboard at the last discovery that asked
+
+	// The Vim keymap (vim.go), with @pimux-keys set to vim: NORMAL unless
+	// insert, and a key sequence begun (d, g or z), d's until seqDue.
+	vim     bool
+	insert  bool
+	seq     string
+	seqDue  time.Time
+	forcing bool // the remove prompt is dd's: it forces once confirmed
 }
 
 // The peek panel, opened by → on an empty input: the bottom of
@@ -883,6 +893,8 @@ func (d *dashboard) inputLine() (text, ghost string) {
 	switch {
 	case d.input == "" && d.prompt == stopPrompt:
 		return "", stopHint
+	case d.input == "" && d.prompt == removePrompt && d.forcing:
+		return "", "type y or yes, then Enter to force removal"
 	case d.input == "" && d.prompt == removePrompt && d.removal.refused == nil:
 		return "", removeHint
 	case d.input == "" && d.prompt == cleanPrompt:
@@ -899,6 +911,8 @@ func (d *dashboard) inputLine() (text, ghost string) {
 		return "/" + d.filter, ""
 	case d.mode == nameMode && d.input == "":
 		return "", "session name (no worktree), name@ or name@base (worktree)"
+	case d.input == "" && d.vim && !d.insert:
+		return "", d.normalGhost()
 	case d.input == "" && d.peek.open && d.peek.pane != "":
 		return "", "reply to " + d.peek.name + " · enter send · esc close"
 	case d.input == "" && d.peek.open:
@@ -917,6 +931,12 @@ func (d *dashboard) hint() string {
 	case stopPrompt:
 		return "y/yes to stop · esc cancel"
 	case removePrompt:
+		if d.forcing {
+			if d.removal.w.Manual {
+				return "FORCE · y/yes · enter force remove · esc cancel"
+			}
+			return "FORCE · y/yes or " + d.removal.w.Name + " · enter force remove · esc cancel"
+		}
 		if d.removal.refused != nil {
 			return "ctrl-d force · esc cancel"
 		}
@@ -933,6 +953,14 @@ func (d *dashboard) hint() string {
 	case renamePrompt:
 		return "enter rename · esc cancel"
 	}
+	if d.vim {
+		return d.vimHint()
+	}
+	return d.listHint()
+}
+
+// The hint while no prompt is open, as the default keymap has it.
+func (d *dashboard) listHint() string {
 	switch {
 	case d.notice != "":
 		return d.notice
@@ -968,19 +996,22 @@ func (d *dashboard) notes() []note {
 			if r.stopPane != "" {
 				title = "Stop Pi and remove session " + r.name() + " only from pimux"
 			}
+			if d.forcing {
+				title = "Force: " + title
+			}
 			detail := tilde(r.w.Path) + " · pi:" + r.w.PiID + " · files and branches kept"
 			notes := []note{{titleTone, title}, {detailTone, detail}}
 			if r.refused != nil {
 				notes = append(notes, note{cautionTone, "✗ safe removal refused: " + r.refused.Error()})
 			}
-			if len(r.force) > 0 {
-				notes = append(notes, note{dangerTone, "⚠ force: " + strings.Join(r.force, " · ")})
-			}
-			return notes
+			return append(notes, d.forceNote()...)
 		}
 		title := "Remove " + r.w.Name
 		if r.stopPane != "" {
 			title = "Stop Pi and remove " + r.w.Name
+		}
+		if d.forcing {
+			title = "Force: " + title
 		}
 		branch := cmp.Or(r.w.Branch, r.w.Name)
 		detail := tilde(r.w.Path) + " · branch " + branch
@@ -995,10 +1026,7 @@ func (d *dashboard) notes() []note {
 		if p, ok := d.pulls[r.w.Main].branches[branch]; ok && p.state == "MERGED" {
 			notes = append(notes, note{okTone, fmt.Sprintf("✓ PR #%d merged", p.number)})
 		}
-		if len(r.force) > 0 {
-			notes = append(notes, note{dangerTone, "⚠ force: " + strings.Join(r.force, " · ")})
-		}
-		return notes
+		return append(notes, d.forceNote()...)
 	case failure:
 		return d.failed
 	case quitPrompt:
@@ -1027,6 +1055,21 @@ func (d *dashboard) notes() []note {
 			detail = "tmux session · branch and worktree kept"
 		}
 		return []note{{titleTone, "Rename " + d.renaming.Name}, {detailTone, detail}}
+	}
+	return nil
+}
+
+// What forcing the removal asked about discards beyond a safe removal. The
+// force prompt (dd) says so even when it is nothing more.
+func (d *dashboard) forceNote() []note {
+	r := d.removal
+	switch {
+	case len(r.force) > 0 && d.forcing:
+		return []note{{dangerTone, "⚠ forced, without the safety checks: " + strings.Join(r.force, " · ")}}
+	case len(r.force) > 0:
+		return []note{{dangerTone, "⚠ force: " + strings.Join(r.force, " · ")}}
+	case d.forcing:
+		return []note{{dangerTone, "⚠ forced, without the safety checks"}}
 	}
 	return nil
 }
@@ -1303,6 +1346,8 @@ func (d *dashboard) update(msg any) effect {
 			}
 		}
 		return d.dispatch(d.key(msg))
+	case keyTimeout:
+		return d.dispatch(d.keyTimeout(time.Time(msg)))
 	case peekResult:
 		d.peek.loading = false
 		if !d.peek.open || msg.pane != d.peek.pane {
@@ -1372,6 +1417,9 @@ func (d *dashboard) update(msg any) effect {
 		}
 	case rowsResult:
 		d.loading, d.hidden = false, msg.skipped
+		if msg.keymap != nil {
+			d.setKeymap(*msg.keymap)
+		}
 		if d.stale {
 			d.stale = false
 			return d.refresh(false)
@@ -1447,6 +1495,7 @@ func (d *dashboard) update(msg any) effect {
 		d.holdFailure()
 		d.open(msg.kind)
 		d.asked, d.stopping, d.removal = msg.target, msg.pane, msg.removal
+		d.forcing = q != nil && q.confirmForce && msg.kind == removePrompt
 		// A pane in a subdirectory may resolve to a parent workspace.
 		// Require its explicit prompt unless the listed path matched exactly.
 		if q != nil && q.force && (q.path == msg.removal.w.Path || (msg.removal.w.Manual && msg.removal.stopPane != "" && within(msg.removal.w.Path, q.path))) {
@@ -1521,8 +1570,10 @@ func (d *dashboard) holdFailure() {
 	}
 }
 
+// Opening or leaving a prompt leaves the Vim keymap in NORMAL.
 func (d *dashboard) open(kind promptKind) {
 	d.prompt, d.input, d.help = kind, "", false
+	d.forcing, d.insert, d.seq = false, false, ""
 }
 
 // Says what failed and why, or for a warning its own words, then the end of
@@ -1559,6 +1610,9 @@ func (d *dashboard) key(k key) effect {
 		d.open(quitPrompt)
 		return effect{}
 	}
+	if d.prompt == noPrompt && d.vim {
+		return d.vimKey(k)
+	}
 	if d.prompt == noPrompt && d.prs.open {
 		return d.prKey(k)
 	}
@@ -1574,9 +1628,13 @@ func (d *dashboard) key(k key) effect {
 			return effect{kind: "remove", target: d.asked, removal: d.removal, force: true}
 		}
 	case "enter":
-		kind, input := d.prompt, d.input
+		kind, input, forcing := d.prompt, d.input, d.forcing
 		d.open(noPrompt)
 		switch {
+		case kind == removePrompt && forcing:
+			if d.removal.forceConfirmed(input) {
+				return effect{kind: "remove", target: d.asked, removal: d.removal, force: true}
+			}
 		case kind == stopPrompt && yes(input):
 			return effect{kind: "stop", target: d.stopping.ID, piID: d.stopping.PiID}
 		case kind == removePrompt && d.removal.confirmed(input):
@@ -1613,16 +1671,12 @@ func (d *dashboard) key(k key) effect {
 // session, refreshKey refreshes the list and its details, and pullsKey
 // opens the pull request panel.
 func (d *dashboard) listKey(k key) effect {
-	r, selected := d.current()
 	switch k.name {
 	case "right":
 		// On an empty input, it only opens the peek; Esc closes it. A heading
 		// has nothing to peek at. With text typed, it moves the cursor.
 		if d.input == "" && d.filter == "" {
-			if selected && !d.peek.open {
-				d.prs = prView{height: d.prs.height}
-				d.peek = peekView{open: true, height: d.peek.height, loading: d.peek.loading, due: true}
-			}
+			d.openPeek()
 			break
 		}
 		d.editField(k)
@@ -1665,31 +1719,12 @@ func (d *dashboard) listKey(k key) effect {
 			return effect{kind: "new", prompt: task}
 		case isHeading(d.selected):
 			// On a heading, it folds or unfolds its group or directory.
-			d.folded = toggle(d.folded, d.selected)
-			d.track()
+			d.toggleFold()
 			return effect{}
 		}
-		fallthrough
+		return d.rowAction(k.name, false)
 	case "ctrl+o", "ctrl+x", "ctrl+d":
-		if !selected {
-			return effect{}
-		}
-		if j, busy := d.jobFor(r.ID); busy {
-			d.notice = "busy: " + j.label()
-			return effect{}
-		}
-		kind := map[string]string{"ctrl+o": "shell", "ctrl+x": "ask-stop", "ctrl+d": "ask-remove"}[k.name]
-		if kind == "" {
-			kind = "resume"
-			if strings.HasPrefix(r.ID, "%") || strings.HasPrefix(r.ID, "$") {
-				kind = "jump"
-			}
-		}
-		if k.name == "ctrl+d" || k.name == "ctrl+x" {
-			d.pending = &promptRequest{key: k.name, target: r.ID, path: r.Path, piID: r.PiID}
-			return effect{kind: kind, target: r.ID, request: d.pending}
-		}
-		return effect{kind: kind, target: r.ID}
+		return d.rowAction(k.name, false)
 	case "alt+enter":
 		// A task's new session, as for enter, but without a worktree. A
 		// name says itself whether it wants one.
@@ -1707,15 +1742,7 @@ func (d *dashboard) listKey(k key) effect {
 			return effect{kind: "edit"}
 		}
 	case "ctrl+s":
-		// From a heading, the selection goes to its first row, which the
-		// other grouping shows.
-		for _, s := range d.sections() {
-			if rows := slices.Concat(s.rows, s.hidden); s.id == d.selected && len(rows) > 0 {
-				d.selected = rows[0].ID
-			}
-		}
-		d.byDirectory = !d.byDirectory
-		d.track()
+		d.toggleGrouping()
 	case "ctrl+l":
 		if d.cleaning = d.finished(); len(d.cleaning) == 0 {
 			d.notice = "no merged workspaces to remove"
@@ -1723,59 +1750,17 @@ func (d *dashboard) listKey(k key) effect {
 		}
 		d.open(cleanPrompt)
 	case "ctrl+t":
-		if !selected || r.Path == "" {
-			return effect{}
-		}
-		if strings.HasPrefix(r.ID, "%") && !validPiID.MatchString(r.PiID) {
-			d.notice = errNoPiID.Error()
-			return effect{}
-		}
-		if d.pins[r.Path] {
-			// Split an old workspace pin without unpinning its siblings.
-			delete(d.pins, r.Path)
-			for _, sibling := range d.rows {
-				if sibling.Path == r.Path && sibling.PiID != "" && sibling.PiID != r.PiID {
-					d.pins[sibling.pinKey()] = true
-				}
-			}
-			delete(d.pins, r.pinKey())
-		} else {
-			d.pins = toggle(d.pins, r.pinKey())
-		}
-		d.track()
-		return effect{kind: "pins"}
+		return d.togglePin()
 	case "ctrl+n":
 		d.setMode(nameMode)
 	case pullsKey:
 		return d.openPulls()
 	case "ctrl+p":
-		if d.scope == "" {
-			return effect{kind: "scope"}
-		}
-		d.scope = ""
-		return d.refresh(false)
+		return d.toggleScope()
 	case "ctrl+r":
-		// The selected session's new name, starting from its name now.
-		if !selected {
-			return effect{}
-		}
-		if j, busy := d.jobFor(r.ID); busy {
-			d.notice = "busy: " + j.label()
-			return effect{}
-		}
-		if filepath.IsAbs(r.ID) {
-			d.notice = errNoPiSession.Error()
-			return effect{}
-		}
-		if strings.HasPrefix(r.ID, "%") && !validPiID.MatchString(r.PiID) {
-			d.notice = errNoPiID.Error()
-			return effect{}
-		}
-		d.open(renamePrompt)
-		d.renaming, d.input, d.cursor = r, r.Name, len(r.Name)
+		d.startRename()
 	case refreshKey:
-		d.reload = true
-		return d.refresh(false)
+		return d.refreshNow()
 	case "up", "ctrl+k":
 		d.move(-1)
 	case "down", "ctrl+j":
@@ -1794,6 +1779,123 @@ func (d *dashboard) listKey(k key) effect {
 		}
 	}
 	return effect{}
+}
+
+// The list's actions, which listKey and the Vim keymap (vim.go) share.
+
+// Opens the peek on the selected row; a heading has nothing to peek at.
+func (d *dashboard) openPeek() {
+	if _, selected := d.current(); selected && !d.peek.open {
+		d.prs = prView{height: d.prs.height}
+		d.peek = peekView{open: true, height: d.peek.height, loading: d.peek.loading, due: true}
+	}
+}
+
+// Folds or unfolds the selected group or directory heading.
+func (d *dashboard) toggleFold() {
+	d.folded = toggle(d.folded, d.selected)
+	d.track()
+}
+
+// What enter (open or resume), ctrl+o (shell), ctrl+x (ask to stop) and
+// ctrl+d (ask to remove) do on the selected row. A removal asked with
+// confirmForce opens the force prompt, which still wants an answer.
+func (d *dashboard) rowAction(name string, confirmForce bool) effect {
+	r, selected := d.current()
+	if !selected {
+		return effect{}
+	}
+	if j, busy := d.jobFor(r.ID); busy {
+		d.notice = "busy: " + j.label()
+		return effect{}
+	}
+	kind := map[string]string{"ctrl+o": "shell", "ctrl+x": "ask-stop", "ctrl+d": "ask-remove"}[name]
+	if kind == "" {
+		kind = "resume"
+		if strings.HasPrefix(r.ID, "%") || strings.HasPrefix(r.ID, "$") {
+			kind = "jump"
+		}
+	}
+	if name == "ctrl+d" || name == "ctrl+x" {
+		d.pending = &promptRequest{key: name, target: r.ID, path: r.Path, piID: r.PiID, confirmForce: confirmForce}
+		return effect{kind: kind, target: r.ID, request: d.pending}
+	}
+	return effect{kind: kind, target: r.ID}
+}
+
+// By status or by directory. From a heading, the selection goes to its
+// first row, which the other grouping shows.
+func (d *dashboard) toggleGrouping() {
+	for _, s := range d.sections() {
+		if rows := slices.Concat(s.rows, s.hidden); s.id == d.selected && len(rows) > 0 {
+			d.selected = rows[0].ID
+		}
+	}
+	d.byDirectory = !d.byDirectory
+	d.track()
+}
+
+// Pins the selected session first, or unpins it.
+func (d *dashboard) togglePin() effect {
+	r, selected := d.current()
+	if !selected || r.Path == "" {
+		return effect{}
+	}
+	if strings.HasPrefix(r.ID, "%") && !validPiID.MatchString(r.PiID) {
+		d.notice = errNoPiID.Error()
+		return effect{}
+	}
+	if d.pins[r.Path] {
+		// Split an old workspace pin without unpinning its siblings.
+		delete(d.pins, r.Path)
+		for _, sibling := range d.rows {
+			if sibling.Path == r.Path && sibling.PiID != "" && sibling.PiID != r.PiID {
+				d.pins[sibling.pinKey()] = true
+			}
+		}
+		delete(d.pins, r.pinKey())
+	} else {
+		d.pins = toggle(d.pins, r.pinKey())
+	}
+	d.track()
+	return effect{kind: "pins"}
+}
+
+// This project only, or all projects.
+func (d *dashboard) toggleScope() effect {
+	if d.scope == "" {
+		return effect{kind: "scope"}
+	}
+	d.scope = ""
+	return d.refresh(false)
+}
+
+// The rename prompt for the selected session, starting from its name now.
+func (d *dashboard) startRename() {
+	r, selected := d.current()
+	if !selected {
+		return
+	}
+	if j, busy := d.jobFor(r.ID); busy {
+		d.notice = "busy: " + j.label()
+		return
+	}
+	if filepath.IsAbs(r.ID) {
+		d.notice = errNoPiSession.Error()
+		return
+	}
+	if strings.HasPrefix(r.ID, "%") && !validPiID.MatchString(r.PiID) {
+		d.notice = errNoPiID.Error()
+		return
+	}
+	d.open(renamePrompt)
+	d.renaming, d.input, d.cursor = r, r.Name, len(r.Name)
+}
+
+// Refreshes the list and its details now.
+func (d *dashboard) refreshNow() effect {
+	d.reload = true
+	return d.refresh(false)
 }
 
 // Adds a key to a set, or takes it out.
@@ -1880,7 +1982,13 @@ func (a app) query(e effect) any {
 			return rowsResult{skipped: true}
 		}
 		rows, err := a.agentRows(e.scope)
-		return rowsResult{rows: rows, err: err, defaults: piDefaults(), gone: a.gonePins(e.paths, err)}
+		result := rowsResult{rows: rows, err: err, defaults: piDefaults(), gone: a.gonePins(e.paths, err)}
+		if !e.check {
+			// An explicit refresh (start, refreshKey) reads the keymap again.
+			keymap := a.option(keymapOption, "")
+			result.keymap = &keymap
+		}
+		return result
 	case "version":
 		version, _ := a.output("pi", "--version")
 		return versionResult(version)

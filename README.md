@@ -66,6 +66,52 @@ open, typing filters it by number and title, `up`/`down` select, `Enter` opens
 the pull request in the browser (`gh pr view --web`), `Ctrl-Y` reloads, and
 `Esc` clears the filter, then closes it. It needs an authenticated `gh`.
 
+### Vim keys
+
+For a modal keymap, set `set -g @pimux-keys vim` in tmux. The dashboard reads
+it when it starts and on refresh (`Ctrl-Y` or `R`), so you don't need to restart it.
+Without it, or with any other value, the keys are as above.
+
+The dashboard opens in NORMAL. It goes back to NORMAL after you start an
+action, create a session, or answer or cancel a prompt. In NORMAL, letters run
+commands and are never typed. INSERT is the input as described above: `Enter`
+starts a session in a worktree, `Alt-Enter` starts one without a worktree, and
+`Shift-Enter` adds a new line. `Esc` goes back to NORMAL and keeps the dimmed
+text; `i` resumes it, and `Ctrl-U` clears it. The hint line shows `NORMAL` or
+`INSERT`, and NORMAL draws no cursor in the input. Every
+`Ctrl` key, the arrows, `Enter` and `Esc` still work in both modes. Prompts
+take text as usual, and `Esc` cancels them.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, `gg` / `G` | Move; go to the top or the bottom |
+| `Enter` | Open or resume the session; on a heading, fold it |
+| `i` / `a` | Type a task (INSERT) |
+| `o` | Type a session name (`name`, `name@`, `name@base`), as with `Ctrl-N` |
+| `/` | Search: `Enter` opens the match, `Esc` ends the search |
+| `l` / `h` | Open the peek (as `->`), close it; in the peek, `i` types a reply |
+| `x` | Stop Pi, after the prompt |
+| `d` | Remove, after the prompt (as `Ctrl-D`) |
+| `dd` | **Force** removal, after the prompt |
+| `r` | Rename |
+| `s` | Open a shell (`Ctrl-O`) |
+| `m` | Pin or unpin (`Ctrl-T`) |
+| `p` | Show or hide the pull request panel (`Ctrl-E`) |
+| `P` | This project only or all projects (`Ctrl-P`) |
+| `gs` | Group by status or by directory (`Ctrl-S`) |
+| `za` | Fold or unfold the selected group or directory |
+| `R` | Refresh (`Ctrl-Y`) |
+| `?` | Show the shortcuts |
+
+After `d`, the dashboard shows `d…` and waits up to 500 ms for a second `d`.
+`Esc` cancels it; any other key, or the timeout, makes it a single `d`. Unlike a second
+`Ctrl-D`, `dd` does not force at once. It opens the force prompt, which says
+what forcing discards and also needs `y`/`yes` (or the name), then `Enter`.
+A `g` or `z` followed by any other key does nothing. In the pull request
+panel, `j`/`k` move, `Enter` opens in the browser, `/` or `i` types the
+filter, `Esc` clears the filter and then closes the panel, `p` closes it, and
+`R` reloads.
+
 Renaming changes both the Pi session name (as `/name` does) and the tmux session
 name; the branch, worktree and owner dashboard stay. Names follow the same rules
 as new sessions and must not be another tmux session's or another saved

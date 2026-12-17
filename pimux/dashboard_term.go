@@ -30,6 +30,7 @@ import (
 func (a *app) runDashboard() error {
 	a.dashboard = true
 	m := &dashboardModel{d: dashboard{a: *a, pins: loadPins()}, results: make(chan any)}
+	m.d.setKeymap(a.option(keymapOption, ""))
 	ctx, cancel := context.WithCancel(a.ctx)
 	m.d.a.ctx = ctx
 	if err := m.take(); err != nil {
@@ -62,12 +63,16 @@ func (a *app) runDashboard() error {
 		e = effect{}
 		// The spinners turn while actions wait or run, and an open peek
 		// panel captures its pane again.
-		var spinning, peeking <-chan time.Time
+		var spinning, peeking, waiting <-chan time.Time
 		if len(m.d.queue) > 0 {
 			spinning = spin.C
 		}
 		if m.d.peek.open {
 			peeking = peek.C
+		}
+		// The Vim keymap's d waits for a second d.
+		if m.d.seq == "d" {
+			waiting = time.After(time.Until(m.d.seqDue))
 		}
 		select {
 		case <-a.ctx.Done():
@@ -92,6 +97,8 @@ func (a *app) runDashboard() error {
 			m.spin++
 		case <-peeking:
 			m.d.repeek()
+		case now := <-waiting:
+			e = m.d.update(keyTimeout(now))
 		}
 	}
 }
@@ -104,6 +111,7 @@ type dashboardModel struct {
 
 	terminal
 	shown   []string // the lines on screen
+	shape   string   // the cursor shape the Vim keymap last set, or "" for the terminal's
 	results chan any
 	working sync.WaitGroup // the running action
 }
@@ -226,7 +234,33 @@ func (m *dashboardModel) resize() {
 // The output that brings the screen up to date. Only changed lines are
 // redrawn, in one synchronized update, with the terminal's cursor hidden.
 func (m *dashboardModel) frame() string {
-	return redraw(m.view(), &m.shown)
+	return redraw(m.view(), &m.shown) + m.cursorShape()
+}
+
+// The Vim keymap's cursor shape (DECSCUSR), when it changes: a block in
+// NORMAL and in prompts, a bar in INSERT; the terminal's own without it.
+func (m *dashboardModel) cursorShape() string {
+	shape := ""
+	switch {
+	case m.d.vim && m.d.insert && m.d.prompt == noPrompt:
+		shape = "\x1b[6 q"
+	case m.d.vim:
+		shape = "\x1b[2 q"
+	}
+	if shape == m.shape {
+		return ""
+	}
+	m.shape = shape
+	return cmp.Or(shape, "\x1b[0 q")
+}
+
+// Gives the terminal back, with its own cursor shape.
+func (m *dashboardModel) release() {
+	if m.shape != "" && m.raw != nil {
+		os.Stdout.WriteString("\x1b[0 q")
+	}
+	m.shape = ""
+	m.terminal.release()
 }
 
 // The output that changes the screen from the lines shown to these.
@@ -517,6 +551,12 @@ func (m *dashboardModel) view() []string {
 		field = []string{line}
 	}
 	switch {
+	case d.normal():
+		// NORMAL keeps what was typed, dimmed, without a cursor.
+		field[atRow] += ghost
+		for i := range field {
+			field[i] = dimStyle.render(field[i])
+		}
 	case ghost != "":
 		first, size := utf8.DecodeRuneInString(ghost)
 		field[atRow] += (dimStyle + ";" + cursorStyle).render(string(first)) + dimStyle.render(ghost[size:])
@@ -542,10 +582,11 @@ func (m *dashboardModel) view() []string {
 	switch {
 	case d.help && d.prompt == noPrompt:
 		width := 0
-		for _, k := range dashboardKeys {
+		keys := d.shortcuts()
+		for _, k := range keys {
 			width = max(width, len(k[0]))
 		}
-		for _, k := range dashboardKeys {
+		for _, k := range keys {
 			bottom = append(bottom, "  "+boldStyle.render(fmt.Sprintf("%-*s", width, k[0]))+" "+dimStyle.render(k[1]))
 		}
 	case d.status != "" && d.prompt == noPrompt:

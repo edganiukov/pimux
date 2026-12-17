@@ -2105,6 +2105,76 @@ fi
                          "dash-name|dash-name")
         self.until_refreshed(dashboard, lambda: "❯ ▢ dash-name" in self.screen(dashboard), "the row kept its name")
 
+    def open_vim_dashboard(self):
+        """The dashboard with the Vim keymap, opened in NORMAL."""
+        self.tmux("set-option", "-g", "@pimux-keys", "vim")
+        result = self.pimux()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dashboard = self.tmux("show-option", "-gqv", "@pimux_native_pane")
+        self.wait_until(lambda: "NORMAL · i task · o name · / search · ? keys" in self.screen(dashboard)
+                        and "Pi v1.2.3" in self.screen(dashboard), "vim dashboard did not start")
+        (self.root / "switch.json").unlink()
+        return dashboard
+
+    def test_dashboard_vim_insert_creates_a_session(self):
+        (self.root / "naming-reply").write_text("vim-task\n")
+        dashboard = self.open_vim_dashboard()
+        self.assertIn("❯ i to describe a task · o name · / search", self.screen(dashboard))
+        # NORMAL keys never type.
+        self.keys(dashboard, "jkqw")
+        time.sleep(0.3)
+        self.assertIn("❯ i to describe a task", self.screen(dashboard))
+        self.keys(dashboard, "i")
+        self.wait_until(lambda: "  INSERT · esc normal" in self.screen(dashboard), "i did not enter INSERT")
+        self.keys(dashboard, "a vim task")
+        self.wait_until(lambda: "❯ a vim task" in self.screen(dashboard), "the task did not show")
+        # Esc keeps the task, back in NORMAL; i resumes it.
+        self.keys(dashboard, "Escape")
+        self.wait_until(lambda: "  NORMAL · i task" in self.screen(dashboard), "esc did not go back to NORMAL")
+        self.assertIn("❯ a vim task", self.screen(dashboard))
+        self.keys(dashboard, "i", "!")
+        self.wait_until(lambda: "❯ a vim task!" in self.screen(dashboard), "i did not resume the task")
+        self.keys(dashboard, "Enter")
+        self.assertEqual(self.wait_for_pi(), {"args": ["--name", "vim-task", "--", "a vim task!"],
+                                              "cwd": str(self.worktree("vim-task"))})
+        self.wait_until(lambda: "✓ created vim-task" in self.screen(dashboard), "no status line after creation")
+        self.keys(dashboard, "j")
+        self.wait_until(lambda: "  NORMAL · i task" in self.screen(dashboard), "not back in NORMAL after creating")
+        self.assertIsNone(self.switched())
+
+    def test_dashboard_vim_keys_move_remove_and_rename(self):
+        pane = self.create_task()
+        dashboard = self.open_vim_dashboard()
+        self.wait_until(lambda: "❯ ▢ task" in self.screen(dashboard), "rows did not load")
+        # k selects the heading above, j the row again.
+        self.keys(dashboard, "k")
+        self.wait_until(lambda: "❯ ▢ task" not in self.screen(dashboard), "k did not move")
+        self.keys(dashboard, "j")
+        self.wait_until(lambda: "❯ ▢ task" in self.screen(dashboard), "j did not move")
+        # d, alone, opens the remove prompt; esc cancels it.
+        self.keys(dashboard, "d")
+        self.wait_until(lambda: "remove task" in self.screen(dashboard).lower() and "esc cancel" in self.screen(dashboard),
+                        "d did not ask to remove")
+        self.assertNotIn("FORCE", self.screen(dashboard))
+        self.keys(dashboard, "Escape")
+        self.wait_until(lambda: "  NORMAL · i task" in self.screen(dashboard), "esc did not cancel")
+        # dd opens the force prompt, which wants an answer too.
+        self.keys(dashboard, "dd")
+        self.wait_until(lambda: "FORCE · y/yes or task · enter force remove · esc cancel" in self.screen(dashboard),
+                        "dd did not ask to force")
+        self.assertIn("Force: ", self.screen(dashboard))
+        self.assertIn("⚠ forced, without the safety checks", self.screen(dashboard))
+        self.keys(dashboard, "Escape")
+        self.wait_until(lambda: "  NORMAL · i task" in self.screen(dashboard), "esc did not cancel the force prompt")
+        self.assertTrue(self.worktree("task").exists())
+        self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{session_name}"), "task")
+        # r renames.
+        self.keys(dashboard, "r")
+        self.wait_until(lambda: "Rename task" in self.screen(dashboard), "no rename prompt")
+        self.keys(dashboard, "C-u", "vim-name", "Enter")
+        self.wait_until(lambda: "✓ renamed task to vim-name" in self.screen(dashboard), "rename did not finish")
+        self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{session_name}"), "vim-name")
+
     def test_running_workspace_is_not_listed_twice(self):
         pane = self.create_task()
         self.assertEqual(self.listed_ids(), [pane])

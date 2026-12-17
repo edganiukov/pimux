@@ -1036,6 +1036,12 @@ func (r removal) confirmed(input string) bool {
 	return input != "" && (input == r.w.Name || (r.refused == nil && yes(input)))
 }
 
+// The force prompt (dd) takes y/yes or the name, even when safe removal is
+// refused: forcing is what it asks about.
+func (r removal) forceConfirmed(input string) bool {
+	return yes(input) || (!r.w.Manual && input != "" && input == r.w.Name)
+}
+
 func (a *app) remove(target string) error {
 	r, err := a.prepareRemoval(target)
 	if err != nil {
