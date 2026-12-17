@@ -1,12 +1,13 @@
 package pimux
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
 
 func testPicker() *picker {
-	return &picker{prompt: "pimux > ", footer: "enter pick | esc close", width: 40, height: 8,
+	return &picker{prompt: "pimux > ", footer: "enter pick · esc close", width: 40, height: 8,
 		expect: []string{"ctrl-o"}, items: []pickItem{
 			newPickItem("%1", "\x1b[1;38;5;167m◆\x1b[0m Fix-Auth  blocked"),
 			newPickItem("%2", "\x1b[38;5;214m◌\x1b[0m docs      working"),
@@ -108,15 +109,50 @@ func TestPickerView(t *testing.T) {
 		t.Fatalf("prompt = %q", plain[0])
 	}
 	if plain[1] != strings.Repeat("─", 40) || plain[2] != "  ◆ Fix-Auth  blocked" ||
-		!strings.HasPrefix(plain[3], "▌ ◌ docs") || plain[4] != "  ○ old-auth  stopped" {
+		!strings.HasPrefix(plain[3], "❯ ◌ docs") || plain[4] != "  ○ old-auth  stopped" {
 		t.Fatalf("rows = %q", plain[1:5])
 	}
 	// The current row keeps its background through the colours' resets.
 	if !strings.Contains(lines[3], "\x1b[0;"+pickBackground+"m docs") || textWidth(lines[3]) != p.width {
 		t.Fatalf("current row = %q", lines[3])
 	}
-	if plain[6] != strings.Repeat("─", 40) || plain[7] != "  enter pick | esc close" {
+	if plain[6] != strings.Repeat("─", 40) || plain[7] != "  enter pick · esc close" {
 		t.Fatalf("footer = %q", plain[6:])
+	}
+	// The pointer is the dashboard's marker in the accent, on the band.
+	if !strings.HasPrefix(lines[3], (selectStyle + ";" + pickBackground).render("❯")) {
+		t.Fatalf("pointer = %q", lines[3])
+	}
+	// A footer too long for the width takes more lines, whole hints on each.
+	p.footer, p.height = hints("enter jump/resume", "ctrl-n new", "ctrl-o shell", "ctrl-r rename", "esc close"), 10
+	lines = p.view()
+	for i, want := range []string{strings.Repeat("─", 40), "  enter jump/resume · ctrl-n new", "  ctrl-o shell · ctrl-r rename", "  esc close"} {
+		if got := sgrSequence.ReplaceAllString(lines[6+i], ""); len(lines) != 10 || got != want {
+			t.Fatalf("wrapped footer line %d = %q", i, got)
+		}
+	}
+}
+
+func TestFooterLines(t *testing.T) {
+	footer := hints("enter open", "ctrl-n new", "esc close")
+	for width, want := range map[int][]string{
+		80: {"enter open · ctrl-n new · esc close"},
+		23: {"enter open · ctrl-n new", "esc close"},
+		5:  {"enter open", "ctrl-n new", "esc close"},
+	} {
+		if got := footerLines(footer, width); !reflect.DeepEqual(got, want) {
+			t.Errorf("width %d: %q", width, got)
+		}
+	}
+}
+
+// fzf is themed from the palette, with the dashboard's marker.
+func TestFzfLook(t *testing.T) {
+	look := strings.Join(fzfLook(), " ")
+	for _, want := range []string{"--pointer=❯", "pointer:" + blue, "bg+:" + bandGrey, "footer:" + dimGrey, "separator:" + ruleGrey} {
+		if !strings.Contains(look, want) {
+			t.Errorf("fzf look lacks %q: %s", want, look)
+		}
 	}
 }
 

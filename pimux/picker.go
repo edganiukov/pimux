@@ -107,10 +107,40 @@ func (p *picker) setFilter(filter string) {
 	p.filter, p.cursor, p.offset = filter, 0, 0
 }
 
-// The highlighted row's background, and its pointer, as in fzf's default colours.
-const pickBackground = "48;5;236"
+// The current row's background, a subtle band, the one fill in the UI, and
+// its pointer, the dashboard's marker in the accent. fzf gets the same
+// look from fzfLook.
+const pickBackground = "48;5;" + bandGrey
 
-var pickPointer = style("1;38;5;161;" + pickBackground)
+var pickPointer = selectStyle + ";" + pickBackground
+
+// A footer's hints, as every list separates them.
+func hints(hint ...string) string { return strings.Join(hint, " · ") }
+
+// A footer on as many lines as its hints need to fit a width, so that none
+// is cut off in a narrow popup.
+func footerLines(footer string, width int) []string {
+	var lines []string
+	for _, hint := range strings.Split(footer, " · ") {
+		if n := len(lines) - 1; n >= 0 && textWidth(lines[n])+3+textWidth(hint) <= width {
+			lines[n] += " · " + hint
+		} else {
+			lines = append(lines, hint)
+		}
+	}
+	return lines
+}
+
+// The options that make fzf look like the built-in picker and the
+// dashboard: the palette's greys, the accent for the pointer and the
+// matches, a bold prompt, and nothing of fzf's own theme.
+func fzfLook() []string {
+	return []string{"--pointer=❯", "--gutter= ", "--color=dark,fg:-1,bg:-1,fg+:-1:regular,bg+:" + bandGrey + ",gutter:-1," +
+		"hl:" + blue + ",hl+:" + blue + ",query:-1:regular,disabled:-1:regular,ghost:" + dimGrey + "," +
+		"prompt:-1:bold,pointer:" + blue + ",marker:" + blue + ",info:" + dimGrey + ",spinner:" + dimGrey + "," +
+		"separator:" + ruleGrey + ",scrollbar:" + ruleGrey + ",border:" + ruleGrey + ",header:-1:regular," +
+		"footer:" + dimGrey + ":regular,footer-border:" + ruleGrey}
+}
 
 // The screen's lines, exactly its height, none wider than it.
 func (p *picker) view() []string {
@@ -132,7 +162,7 @@ func (p *picker) view() []string {
 		lines = append(lines, ruleStyle.render(strings.Repeat("─", p.width)))
 	}
 	if p.footer != "" && p.height >= 4 {
-		bottom = []string{ruleStyle.render(strings.Repeat("─", p.width)), "  " + dimStyle.render(p.footer)}
+		bottom = footerView(p.footer, p.width, p.height-3)
 	}
 	top := len(lines)
 	rows := max(p.height-top-len(bottom), 0)
@@ -146,7 +176,7 @@ func (p *picker) view() []string {
 		}
 		// Resets inside the row's colours keep its background.
 		text = strings.NewReplacer("\x1b[0m", "\x1b[0;"+pickBackground+"m", "\x1b[m", "\x1b[0;"+pickBackground+"m").Replace(text)
-		line := pickPointer.render("▌") + "\x1b[" + pickBackground + "m " + clip(text, p.width-2)
+		line := pickPointer.render("❯") + "\x1b[" + pickBackground + "m " + clip(text, p.width-2)
 		lines = append(lines, pad(line, p.width)+"\x1b[m")
 	}
 	for len(lines) < top+rows {
@@ -156,6 +186,18 @@ func (p *picker) view() []string {
 	lines = lines[:min(len(lines), p.height)]
 	for i := range lines {
 		lines[i] = clip(lines[i], p.width)
+	}
+	return lines
+}
+
+// A footer under its rule, dim, on at most a number of lines.
+func footerView(footer string, width, most int) []string {
+	lines := []string{ruleStyle.render(strings.Repeat("─", width))}
+	for _, line := range footerLines(footer, max(width-3, 1)) {
+		if len(lines) > most {
+			break
+		}
+		lines = append(lines, "  "+dimStyle.render(line))
 	}
 	return lines
 }
@@ -299,7 +341,7 @@ func (p *linePrompt) view() []string {
 	}
 	var bottom []string
 	if p.footer != "" && p.height >= len(lines)+2 {
-		bottom = []string{ruleStyle.render(strings.Repeat("─", p.width)), "  " + dimStyle.render(p.footer)}
+		bottom = footerView(p.footer, p.width, p.height-len(lines)-1)
 	}
 	for len(lines)+len(bottom) < p.height {
 		lines = append(lines, "")

@@ -39,7 +39,7 @@ func TestParseOpenPulls(t *testing.T) {
 	for _, p := range testPulls(t) {
 		got = append(got, fmt.Sprintf("#%d %s|%s|%s", p.number, p.title, notesText(p.status()), p.url))
 	}
-	green, red, yellow, dim := "\x1b[38;5;142m", "\x1b[38;5;167m", "\x1b[38;5;214m", "\x1b[38;5;245m"
+	green, red, yellow, dim := "\x1b[38;2;169;182;101m", "\x1b[38;2;234;105;98m", "\x1b[38;2;216;166;87m", "\x1b[38;5;245m"
 	want := []string{
 		"#123 Fix auth token refresh|" + green + "✓\x1b[m" + green + " approved\x1b[m|u123",
 		"#121 Old draft|" + yellow + "…\x1b[m" + dim + " draft\x1b[m|u121",
@@ -364,10 +364,10 @@ func TestDashboardBranchPullRequests(t *testing.T) {
 	}
 	d.update(prsResult{token: first.count, target: found, list: list})
 	// Merged and closed say so in place of checks and review.
-	purple, dim := "\x1b[38;5;175m", "\x1b[38;5;245m"
+	purple, dim := "\x1b[38;2;211;134;155m", "\x1b[38;5;245m"
 	got := d.prs.lines(10, 50)
 	want := []string{
-		"  \x1b[38;5;153m❯\x1b[m \x1b[38;5;153m#9\x1b[m  \x1b[38;5;249mFix auth again\x1b[m" + strings.Repeat(" ", 23) + dim + "draft\x1b[m",
+		"  \x1b[38;2;131;165;152m❯\x1b[m \x1b[38;2;131;165;152m#9\x1b[m  \x1b[38;5;249mFix auth again\x1b[m" + strings.Repeat(" ", 23) + dim + "draft\x1b[m",
 		"    #8  \x1b[38;5;249mFix auth\x1b[m" + strings.Repeat(" ", 28) + purple + "merged\x1b[m",
 		"    #5  \x1b[38;5;249mOld try\x1b[m" + strings.Repeat(" ", 29) + dim + "closed\x1b[m",
 	}

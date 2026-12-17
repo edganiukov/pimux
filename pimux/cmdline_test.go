@@ -2,6 +2,7 @@ package pimux
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -459,7 +460,7 @@ func TestCommandLineView(t *testing.T) {
 	styled, plain, _ := viewLines(t, m)
 	rule := slices.Index(plain, "❯ :prs") - 1
 	if rule < 1 || plain[rule-1] != "  pin  prs  project" || slices.Index(before, "❯ :p")-1 != rule ||
-		!strings.Contains(styled[rule-1], (boldStyle+";"+selectStyle).render("prs")) ||
+		!strings.Contains(styled[rule-1], selectStyle.render("prs")) ||
 		!slices.Contains(plain, "  COMMAND · ←/→ select · enter accept · esc back") {
 		t.Fatalf("menu:\n%s", strings.Join(plain, "\n"))
 	}
@@ -501,10 +502,49 @@ func TestCommandLineView(t *testing.T) {
 		}
 		press(&m.d, "esc", "esc", "esc")
 	}
-	// The help lists the commands.
+	// ? lists the keys, with one line for the command line and none for
+	// its commands.
 	press(&m.d, "esc")
+	m.width = 120
 	typeKeys(&m.d, "?")
-	if _, plain, _ := viewLines(t, m); !slices.Contains(plain, "  :q :q!    go back to the previous session; quit the dashboard") {
+	_, plain, _ = viewLines(t, m)
+	if !slices.Contains(plain, "  :         command line: enter runs, tab completes, up/down recall; :help lists the commands") {
 		t.Fatalf("help:\n%s", strings.Join(plain, "\n"))
+	}
+	for _, line := range plain {
+		if strings.HasPrefix(line, "  :") && !strings.HasPrefix(line, "  : ") {
+			t.Fatalf("? lists a command: %q", line)
+		}
+	}
+	press(&m.d, "esc")
+	// :help lists every command instead, drawn as the keys are, and closes
+	// as they do; ? after it shows the keys again.
+	command(&m.d, "help")
+	styled, plain, _ = viewLines(t, m)
+	if !m.d.help || len(commandHelp()) != len(exCommands) || slices.Contains(plain, "  x         stop Pi") {
+		t.Fatalf(":help:\n%s", strings.Join(plain, "\n"))
+	}
+	for i, c := range exCommands {
+		at := slices.IndexFunc(plain, func(line string) bool {
+			return strings.HasPrefix(line, "  :"+c.names[0]) && strings.HasSuffix(line, " "+c.about)
+		})
+		if c.about == "" || at < 0 || !strings.HasPrefix(styled[at], "  \x1b[1m:"+c.names[0]) || !strings.HasSuffix(styled[at], dimStyle.render(c.about)) {
+			t.Fatalf("command %d, %s:\n%s", i, c.names[0], strings.Join(plain, "\n"))
+		}
+	}
+	for _, want := range []string{"  :new [name[@[base]]] ", "  :task[!] <task> ", "  :open [name], :o ", "  :rename <name>, :ren ", "  :stop[!] ",
+		"  :remove[!], :rm ", "  :clean[!] ", "  :shell, :sh ", "  :group [status or dir] by status", "  :help, :h ", "  :quit[!], :q "} {
+		if !slices.ContainsFunc(plain, func(line string) bool { return strings.HasPrefix(line, want) }) {
+			t.Fatalf(":help lacks %q:\n%s", want, strings.Join(plain, "\n"))
+		}
+	}
+	if press(&m.d, "esc"); m.d.help {
+		t.Fatal("esc kept :help")
+	}
+	command(&m.d, "h")
+	typeKeys(&m.d, "?")
+	typeKeys(&m.d, "?")
+	if !m.d.help || !reflect.DeepEqual(m.d.shortcuts(), vimKeys) {
+		t.Fatal("? after :help")
 	}
 }

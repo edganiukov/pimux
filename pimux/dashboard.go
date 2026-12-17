@@ -402,6 +402,9 @@ type dashboard struct {
 	selected string // a row ID, or a directory heading's, kept across refreshes
 	index    int    // its position, for when that row goes
 	help     bool
+	// The help lists the command line's commands, after :help, rather than
+	// the shortcuts.
+	helpCommands bool
 
 	byDirectory bool            // ctrl-s: the list grouped by directory, else by status
 	folded      map[string]bool // groups and directories folded to their heading, by its ID
@@ -523,6 +526,7 @@ type tone int
 const (
 	titleTone tone = iota
 	detailTone
+	lightTone
 	plainTone
 	cautionTone
 	dangerTone
@@ -1776,7 +1780,7 @@ func (d *dashboard) listKey(k key) effect {
 		blank := d.mode == promptMode && d.input == ""
 		switch {
 		case blank && k.text == "?":
-			d.help = !d.help
+			d.help, d.helpCommands = !d.help, false
 		case blank && k.text == "/" && !(d.peek.open && d.peek.pane != ""):
 			d.mode = searchMode
 		case d.mode == searchMode && d.filter == "" && k.name == "backspace":

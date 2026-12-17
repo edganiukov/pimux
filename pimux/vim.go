@@ -87,20 +87,19 @@ var vimKeys = [][2]string{
 	{"gs", "by status or by directory"},
 	{"za", "fold or unfold the group or directory"},
 	{"R", "refresh"},
-	{":", "command line: enter runs, tab lists completions (←/→ pick), up/down recall"},
-	{":new", "[name, name@ or name@base], or the name input; :task[!] <task> (! no worktree)"},
-	{":o :ren", ":o [name] opens the selected session or the one named; :ren <name> renames it"},
-	{":stop :rm", "after the prompt; ! skips it (:rm! only if safe); :clean[!] the merged"},
-	{":sh :pin", "and :prs :project :refresh :h, as s m p P R ?; :group [status or dir]"},
-	{":q :q!", "go back to the previous session; quit the dashboard"},
+	{":", "command line: enter runs, tab completes, up/down recall; :help lists the commands"},
 	{"esc", "back to NORMAL; then close the peek, end the search, or go back"},
 	{"ctrl-u", "clear the input, in INSERT"},
 	{"ctrl keys", "the default keymap's still work, as ctrl-l to clean up"},
 	{"ctrl-c", "quit the dashboard"},
 }
 
-// The help's shortcuts, for the keymap in use.
+// The help's lines: the shortcuts, for the keymap in use, or after :help
+// the commands.
 func (d *dashboard) shortcuts() [][2]string {
+	if d.helpCommands {
+		return commandHelp()
+	}
 	if d.vim {
 		return vimKeys
 	}
@@ -111,6 +110,7 @@ func (d *dashboard) shortcuts() [][2]string {
 func (d *dashboard) setKeymap(value string) {
 	if on := value == "vim"; on != d.vim {
 		d.vim, d.insert, d.seq = on, false, ""
+		d.helpCommands = false
 		d.cmd.open, d.cmd.text = false, ""
 	}
 }
@@ -393,7 +393,7 @@ func (d *dashboard) cmdRefresh() effect {
 }
 
 func (d *dashboard) cmdHelp() effect {
-	d.help = !d.help
+	d.help, d.helpCommands = !d.help, false
 	return effect{}
 }
 

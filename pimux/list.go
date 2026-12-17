@@ -27,16 +27,22 @@ type row struct {
 func stateDisplay(state agentState) (rank int, icon, label string) {
 	switch state {
 	case wait:
-		return 0, "\x1b[1;38;5;167m◆\x1b[0m", "blocked"
+		return 0, stateIcon(boldStyle+";"+errorStyle, "◆"), "blocked"
 	case busy:
-		return 1, "\x1b[38;5;214m◌\x1b[0m", "working"
+		return 1, stateIcon(cautionStyle, "◌"), "working"
 	case done:
-		return 2, "\x1b[38;5;142m✤\x1b[0m", "done"
+		return 2, stateIcon(okStyle, "✤"), "done"
 	case "stopped":
-		return 4, "\x1b[38;5;245m○\x1b[0m", "stopped"
+		return 4, stateIcon(dimStyle, "○"), "stopped"
 	default:
-		return 3, "\x1b[38;5;142m▢\x1b[0m", "idle"
+		return 3, stateIcon(okStyle, "▢"), "idle"
 	}
+}
+
+// A state's icon in its colour, from the dashboard's palette. The reset is
+// spelled out, as the lists' rows have always had it.
+func stateIcon(colour style, glyph string) string {
+	return "\x1b[" + string(colour) + "m" + glyph + "\x1b[0m"
 }
 
 func truncate(text string, width int) string {

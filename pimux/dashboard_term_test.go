@@ -55,18 +55,19 @@ func TestDashboardViewLayout(t *testing.T) {
 	if !reflect.DeepEqual(plain[:6], header) {
 		t.Fatalf("header:\n%s", strings.Join(plain[:6], "\n"))
 	}
-	// Pi in bold white, its version dim, the other lines a lighter grey.
-	for _, want := range []string{"\x1b[38;2;228;138;122;48;2;79;142;179m▀", "\x1b[38;2;228;138;122m▀█", "\x1b[1;97mPi\x1b[m\x1b[38;5;245m v1.10.0"} {
+	// Pi in bold, its version and the new sessions' line dim; the counts a
+	// lighter grey, but for the agents awaiting input, in their state's red.
+	for _, want := range []string{"\x1b[38;2;228;138;122;48;2;79;142;179m▀", "\x1b[38;2;228;138;122m▀█", "\x1b[1mPi\x1b[m\x1b[38;5;245m v1.10.0"} {
 		if !strings.Contains(styled[1], want) {
 			t.Errorf("header line 1 lacks %q: %q", want, styled[1])
 		}
 	}
-	for _, want := range []string{"\x1b[38;2;79;142;179m█▀", "\x1b[38;2;234;182;93m█", "\x1b[38;5;249mNew sessions: "} {
+	for _, want := range []string{"\x1b[38;2;79;142;179m█▀", "\x1b[38;2;234;182;93m█", "\x1b[38;5;245mNew sessions: "} {
 		if !strings.Contains(styled[2], want) {
 			t.Errorf("header line 2 lacks %q: %q", want, styled[2])
 		}
 	}
-	if styled[3] != "        \x1b[38;5;249m1 awaiting input · 1 completed\x1b[m" {
+	if styled[3] != "        \x1b[38;2;234;105;98m1 awaiting input\x1b[m\x1b[38;5;249m · 1 completed\x1b[m" {
 		t.Errorf("header line 3: %q", styled[3])
 	}
 	// The groups below the header, with their rows nested under them: the
@@ -91,7 +92,7 @@ func TestDashboardViewLayout(t *testing.T) {
 	// Existing state colours; a steady cursor is drawn on the ghost text's
 	// first character.
 	all := strings.Join(styled, "\n")
-	if !strings.Contains(all, "\x1b[1;38;5;167m◆\x1b[0m") || !strings.Contains(all, "\x1b[38;5;245m○\x1b[0m") {
+	if !strings.Contains(all, "\x1b[1;38;2;234;105;98m◆\x1b[0m") || !strings.Contains(all, "\x1b[38;5;245m○\x1b[0m") {
 		t.Error("state icons lost their colours")
 	}
 	if x != 2 || !strings.HasPrefix(styled[n-3], "\x1b[1m❯\x1b[m \x1b[38;5;245;7md\x1b[m\x1b[38;5;245mescribe a task") {
@@ -166,8 +167,8 @@ func TestDashboardViewPromptFailureAndStatus(t *testing.T) {
 	if got := plain[n-9:]; strings.Join(got, "\n") != strings.Join(want, "\n") || x != 2 || !strings.HasSuffix(styled[n-3], "\x1b[7m \x1b[m") {
 		t.Fatalf("prompt, cursor %d:\n%s", x, strings.Join(plain, "\n"))
 	}
-	for i, colour := range map[int]string{n - 9: "\x1b[1mStop", n - 8: "\x1b[38;5;245m/repo", n - 7: "\x1b[38;5;214m✗",
-		n - 6: "\x1b[38;5;214mremoving", n - 5: "\x1b[38;5;167m⚠"} {
+	for i, colour := range map[int]string{n - 9: "\x1b[1mStop", n - 8: "\x1b[38;5;245m/repo", n - 7: "\x1b[38;2;216;166;87m✗",
+		n - 6: "\x1b[38;2;216;166;87mremoving", n - 5: "\x1b[38;2;234;105;98m⚠"} {
 		if !strings.HasPrefix(styled[i], "  "+colour) {
 			t.Errorf("line %d lacks %q: %q", i, colour, styled[i])
 		}
@@ -204,13 +205,13 @@ func TestDashboardViewPromptFailureAndStatus(t *testing.T) {
 	want = []string{"  ✗ Could not remove old", "  not merged", "  done", "  error: the branch is not fully merged",
 		"      branch old", rule, "❯", rule, "  any key to dismiss"}
 	if got := plain[n-9:]; strings.Join(got, "\n") != strings.Join(want, "\n") || x != -1 ||
-		!strings.HasPrefix(styled[n-9], "  \x1b[1;38;5;167m✗") || !strings.HasPrefix(styled[n-6], "  \x1b[38;5;245merror") {
+		!strings.HasPrefix(styled[n-9], "  \x1b[1;38;2;234;105;98m✗") || !strings.HasPrefix(styled[n-6], "  \x1b[38;5;245merror") {
 		t.Fatalf("failure, cursor %d:\n%s", x, strings.Join(styled[n-9:], "\n"))
 	}
 	// After a success, a green status line takes the hint's place.
 	press(&m.d, "enter")
 	m.d.update(doneResult{action: effect{kind: "stop", target: "%1"}})
-	if styled, _, _ = viewLines(t, m); styled[len(styled)-1] != "  \x1b[38;5;142m✓ stopped fix-auth\x1b[m" {
+	if styled, _, _ = viewLines(t, m); styled[len(styled)-1] != "  \x1b[38;2;169;182;101m✓ stopped fix-auth\x1b[m" {
 		t.Fatalf("status: %q", styled[len(styled)-1])
 	}
 }
@@ -250,12 +251,12 @@ func TestDashboardViewDirectories(t *testing.T) {
 	if !reflect.DeepEqual(plain, want) || !strings.Contains(styled[1], "\x1b[38;5;245mnot running\x1b[m") {
 		t.Fatalf("by directory:\n%s", strings.Join(styled, "\n"))
 	}
-	// A selected heading is marked as the selected row is, in light blue,
-	// and stays bold; folded, it says how many rows it hides, dimmed.
+	// A selected heading is marked as the selected row is, in the accent;
+	// folded, it says how many rows it hides, dimmed.
 	press(&m.d, "up", "enter")
 	styled, plain = list(6)
 	if want := []string{"    /repo", flush("    ○ old    not running  unmerged", "3d", 80), "", "  ❯ ~/dev/api (1)", "", "    ~/dev/site"}; !reflect.DeepEqual(plain, want) ||
-		styled[3] != "  \x1b[38;5;153m❯\x1b[m \x1b[1;38;5;153m~/dev/api\x1b[m\x1b[38;5;245m (1)\x1b[m" {
+		styled[3] != "  \x1b[38;2;131;165;152m❯\x1b[m \x1b[38;2;131;165;152m~/dev/api\x1b[m\x1b[38;5;245m (1)\x1b[m" {
 		t.Fatalf("folded:\n%s", strings.Join(styled, "\n"))
 	}
 	// Pinned rows come first, their second column as their view's.
@@ -295,8 +296,8 @@ func TestDashboardViewFoldedGroups(t *testing.T) {
 	want := []string{"    Needs input", flush("    ◆ fix-auth  /src/api   Allow npm test?", "4m", 80), "",
 		"    Working (0)", "", "    Completed", flush("    ✤ docs      /src/site", "40m", 80), "", "  ❯ Not running (2)", ""}
 	if got := plain[6 : 6+len(want)]; !reflect.DeepEqual(got, want) ||
-		styled[14] != "  \x1b[38;5;153m❯\x1b[m \x1b[1;38;5;153mNot running\x1b[m\x1b[38;5;245m (2)\x1b[m" ||
-		styled[9] != "    \x1b[1;97mWorking\x1b[m\x1b[38;5;245m (0)\x1b[m" {
+		styled[14] != "  \x1b[38;2;131;165;152m❯\x1b[m \x1b[38;2;131;165;152mNot running\x1b[m\x1b[38;5;245m (2)\x1b[m" ||
+		styled[9] != "    \x1b[38;5;245mWorking\x1b[m\x1b[38;5;245m (0)\x1b[m" {
 		t.Fatalf("folded groups:\n%s", strings.Join(styled[6:6+len(want)], "\n"))
 	}
 }
@@ -491,19 +492,20 @@ func TestDashboardViewRows(t *testing.T) {
 		[]string{"    Completed", flush("    ✤ docs      /src/site  "+reply, blocks[1], 100), ""},
 		[]string{"    Not running", flush("    ○ old       /repo      unmerged", blocks[2], 100), "    ○ shell     /repo      session"}))
 	// The name is plain, its directory dim; the main text is a lighter grey,
-	// but for a question in the waiting state's red. Additions are green,
-	// deletions red, a merged pull request purple, and the rest dim.
+	// but for a question, plain as the name is. Additions are green,
+	// deletions red, a pull request's number grey with its checks or
+	// "merged" in their colour, and the rest dim.
 	if !strings.Contains(styled[13], "✤\x1b[0m docs      \x1b[38;5;245m/src/site\x1b[m  \x1b[38;5;249m"+reply+"\x1b[m ") || !strings.HasSuffix(styled[13],
-		" \x1b[38;5;142m+5\x1b[m \x1b[38;5;167m−2\x1b[m  \x1b[38;5;245m↑1\x1b[m  \x1b[38;5;175m#118 merged\x1b[m  \x1b[38;5;245m40m\x1b[m") {
+		" \x1b[38;2;169;182;101m+5\x1b[m \x1b[38;2;234;105;98m−2\x1b[m  \x1b[38;5;245m↑1\x1b[m  \x1b[38;5;249m#118\x1b[m\x1b[38;2;211;134;155m merged\x1b[m  \x1b[38;5;245m40m\x1b[m") {
 		t.Errorf("row colours: %q", styled[13])
 	}
-	// The selected row has no background: its marker and name are light
-	// blue, and the rest keeps its colours.
-	if !strings.HasPrefix(styled[7], "  \x1b[38;5;153m❯\x1b[m \x1b[1;38;5;167m◆\x1b[0m \x1b[38;5;153mfix-auth\x1b[m  ") ||
-		strings.Contains(styled[7]+styled[13], "48;5") || strings.Contains(styled[13], "153m") {
+	// The selected row has no background: its marker and name are in the
+	// accent, and the rest keeps its colours.
+	if !strings.HasPrefix(styled[7], "  \x1b[38;2;131;165;152m❯\x1b[m \x1b[1;38;2;234;105;98m◆\x1b[0m \x1b[38;2;131;165;152mfix-auth\x1b[m  ") ||
+		strings.Contains(styled[7]+styled[13], "48;5") || strings.Contains(styled[13], string(selectStyle)) {
 		t.Errorf("selected row %q, other row %q", styled[7], styled[13])
 	}
-	for _, want := range []string{"\x1b[38;5;245m/src/api\x1b[m", "\x1b[38;5;167mAllow npm test?\x1b[m", "\x1b[38;5;142m#123\x1b[m\x1b[38;5;142m ✓\x1b[m"} {
+	for _, want := range []string{"\x1b[38;5;245m/src/api\x1b[m", "\x1b[m   Allow npm test?  ", "\x1b[38;5;249m#123\x1b[m\x1b[38;2;169;182;101m ✓\x1b[m"} {
 		if !strings.Contains(styled[7], want) {
 			t.Errorf("selected row lacks %q: %q", want, styled[7])
 		}
@@ -522,7 +524,7 @@ func TestDashboardViewRows(t *testing.T) {
 		[]string{"    Completed", "    ✤ docs      " + reply, flush("", blocks[1], 55), ""},
 		[]string{"    Not running", flush("    ○ old       unmerged", blocks[2], 55)}))
 	// A wrapped selected row has no background on either line.
-	if !strings.HasPrefix(styled[7], "  \x1b[38;5;153m❯") || strings.Contains(styled[7]+styled[8], "48;5") {
+	if !strings.HasPrefix(styled[7], "  \x1b[38;2;131;165;152m❯") || strings.Contains(styled[7]+styled[8], "48;5") {
 		t.Errorf("wrapped selected row:\n%q\n%q", styled[7], styled[8])
 	}
 	view(30, []string{"  ❯ ◆ fix-auth  Allow npm tes…", "    +12 −1  ↑2  #123 ✓", ""})
@@ -544,7 +546,7 @@ func TestDashboardViewRows(t *testing.T) {
 	m.d.update(askResult{kind: removePrompt, removal: r})
 	styled, plain, _ := viewLines(t, m)
 	n := len(plain)
-	if plain[n-6] != "  ✓ PR #118 merged" || !strings.HasPrefix(styled[n-6], "  \x1b[38;5;142m✓") || plain[n-5] != "  ⚠ force: discards 1 unmerged commit" {
+	if plain[n-6] != "  ✓ PR #118 merged" || !strings.HasPrefix(styled[n-6], "  \x1b[38;2;169;182;101m✓") || plain[n-5] != "  ⚠ force: discards 1 unmerged commit" {
 		t.Fatalf("merged pull request:\n%s", strings.Join(plain, "\n"))
 	}
 	// A task wider than the input line wraps, the cursor at its end; a name
@@ -676,8 +678,8 @@ func TestDashboardViewQueue(t *testing.T) {
 		}
 	}
 	all := strings.Join(styled, "\n")
-	for _, want := range []string{"    \x1b[38;5;214m⠋\x1b[m \x1b[38;5;245mnaming…", "    \x1b[38;5;245m·\x1b[m \x1b[38;5;245mold\x1b[m       \x1b[38;5;245m/repo\x1b[m      \x1b[38;5;245mqueued",
-		"\x1b[38;5;214m⠋\x1b[m naming\x1b[38;5;245m · fix the login redirect loop\x1b[m\x1b[38;5;245m · +2 queued\x1b[m"} {
+	for _, want := range []string{"    \x1b[38;2;216;166;87m⠋\x1b[m \x1b[38;5;245mnaming…", "    \x1b[38;5;245m·\x1b[m \x1b[38;5;245mold\x1b[m       \x1b[38;5;245m/repo\x1b[m      \x1b[38;5;245mqueued",
+		"\x1b[38;2;216;166;87m⠋\x1b[m naming\x1b[38;5;245m · fix the login redirect loop\x1b[m\x1b[38;5;245m · +2 queued\x1b[m"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("missing %q in\n%s", want, all)
 		}
@@ -745,7 +747,7 @@ func TestDashboardViewPeek(t *testing.T) {
 	panel := []string{"── fix-auth · 1.0 " + strings.Repeat("─", 42), "  line 7", "  line 8", "  line 9", "  line 10",
 		"  line 11", "  " + wide, "", "  ────", "   Allow npm test?", strings.Repeat("─", 60)}
 	if got := plain[16 : 16+len(panel)]; !reflect.DeepEqual(got, panel) || m.d.peek.height != 9 ||
-		!strings.HasPrefix(styled[16], "\x1b[38;5;240m──\x1b[m\x1b[38;5;245m fix-auth · 1.0 \x1b[m") ||
+		!strings.HasPrefix(styled[16], "\x1b[38;5;239m──\x1b[m\x1b[38;5;245m fix-auth · 1.0 \x1b[m") ||
 		styled[22] != "  \x1b[32m"+wide+"\x1b[m" {
 		t.Fatalf("panel, %d lines:\n%s", m.d.peek.height, strings.Join(styled[16:16+len(panel)], "\n"))
 	}
@@ -839,5 +841,32 @@ func TestDashboardViewCursor(t *testing.T) {
 	press(&m.d, "end")
 	if _, plain, x := viewLines(t, m); plain[len(plain)-3] != "❯ … not fit on the input line" || x != 29 {
 		t.Fatalf("a name at its end = %q, cursor at %d", plain[len(plain)-3], x)
+	}
+}
+
+// Colour is kept for state: a zero count is dim, only the agents awaiting
+// input colour the header's counts, and the hint is dim but for its mode.
+func TestQuietStyles(t *testing.T) {
+	for _, tc := range []struct{ got, want string }{
+		{count("+3", okStyle), okStyle.render("+3")},
+		{count("+0", okStyle), dimStyle.render("+0")},
+		{count("−0", errorStyle), dimStyle.render("−0")},
+		{count("−10", errorStyle), errorStyle.render("−10")},
+		{summaryText("2 awaiting input · 1 idle"), errorStyle.render("2 awaiting input") + lightStyle.render(" · 1 idle")},
+		{summaryText("1 working · api only"), lightStyle.render("1 working · api only")},
+		{summaryText("nothing running · x awaiting input only"), lightStyle.render("nothing running · x awaiting input only")},
+		{hintText("? for shortcuts"), dimStyle.render("? for shortcuts")},
+		{hintText("NORMAL · i task"), (boldStyle + ";" + lightStyle).render("NORMAL") + dimStyle.render(" · i task")},
+		{hintText("INSERTED"), dimStyle.render("INSERTED")},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%q, want %q", tc.got, tc.want)
+		}
+	}
+	// A stopped row is quieter than a live one: its name grey, its text dim.
+	c := columns{name: 3}
+	r := row{State: "stopped", Name: "old", Status: "merged"}
+	if got := c.render(r, false, "", 40, facts{}); len(got) != 1 || !strings.Contains(got[0], lightStyle.render("old")) || !strings.Contains(got[0], dimStyle.render(mainText(r))) {
+		t.Errorf("stopped row = %q", got)
 	}
 }

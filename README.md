@@ -138,7 +138,7 @@ name one; those that need it say so on a heading or in the pull request panel.
 | `:project` | This project only or all projects (`P`) |
 | `:group`, `:group status`, `:group dir` | Group by status or by directory (`gs`), or choose |
 | `:refresh` | Refresh (`R`) |
-| `:help`, `:h` | Show the shortcuts and commands |
+| `:help`, `:h` | List the commands; `?` shows the shortcuts |
 | `:q` | Go back to the previous session, as `Esc` does; the dashboard keeps running |
 | `:q!` | Quit the dashboard (`Ctrl-C`), asking first while actions wait or run |
 

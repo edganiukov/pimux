@@ -830,7 +830,7 @@ func (a *app) stop(target string) error {
 	if err != nil {
 		return err
 	}
-	answer, err := a.ask("Stop Pi in "+p.label()+"? Its branch and worktree will be kept. [y/N] ", "enter confirm | esc back", "--ghost="+stopHint)
+	answer, err := a.ask("Stop Pi in "+p.label()+"? Its branch and worktree will be kept. [y/N] ", hints("enter confirm", "esc back"), "--ghost="+stopHint)
 	if errors.Is(err, Err) {
 		return nil
 	}
@@ -1067,10 +1067,10 @@ func (a *app) remove(target string) error {
 			question += r.w.Path + " and branch " + r.w.Name + "?"
 		}
 	}
-	footer, ghost := "enter remove | ctrl-d force | esc back", removeHint
+	footer, ghost := hints("enter remove", "ctrl-d force", "esc back"), removeHint
 	if r.refused != nil {
 		question += "\nSafe removal is refused: " + r.refused.Error() + "."
-		footer = "ctrl-d force | esc back"
+		footer = hints("ctrl-d force", "esc back")
 		ghost = footer
 	} else if r.w.Manual {
 		question += " Type y or yes to confirm:"
@@ -1376,13 +1376,13 @@ func (a *app) newSession() (outcome, error) {
 	if _, missing := exec.LookPath("fzf"); missing != nil {
 		var ok bool
 		query, ok, err = runLinePrompt(a.ctx, &linePrompt{header: "New session: " + sessionNameGhost,
-			prompt: "Session name > ", footer: "enter create | esc back"})
+			prompt: "Session name > ", footer: hints("enter create", "esc back")})
 		if err == nil && (!ok || query == "") {
 			err = Err
 		}
 	} else {
 		query, err = a.prompt([]string{"--prompt=Session name > ", "--ghost=" + sessionNameGhost,
-			"--footer=enter create | esc back",
+			"--footer=" + hints("enter create", "esc back"),
 			"--bind=enter:transform:if [ -n {q} ]; then echo accept-or-print-query; fi"})
 	}
 	if errors.Is(err, Err) {
@@ -2095,7 +2095,7 @@ func (a *app) terminalWidth() int {
 }
 
 func (a *app) prompt(options []string) (string, error) {
-	args := append([]string{"--disabled", "--reverse", "--info=hidden", "--no-separator"}, options...)
+	args := append(append([]string{"--disabled", "--reverse", "--info=hidden", "--no-separator"}, fzfLook()...), options...)
 	cmd := a.command("fzf", args...)
 	cmd.Stderr = a.errOut
 	out, err := cmd.Output() // nil stdin is /dev/null; fzf reads keys from /dev/tty
@@ -2213,9 +2213,11 @@ func (a *app) pick() (string, error) {
 	args := []string{"--ansi", "--delimiter=" + sep, "--with-nth=3", "--no-sort",
 		"--info=inline-right", "--track", "--id-nth=2", "--prompt=" + a.listPrompt(),
 		"--reverse", "--expect=ctrl-n,ctrl-o,ctrl-r,ctrl-x,ctrl-d",
-		"--footer=enter jump/resume | ctrl-n new | ctrl-p project | ctrl-o shell | ctrl-r rename | ctrl-x stop | ctrl-d remove",
+		"--footer=" + strings.Join(footerLines(hints("enter jump/resume", "ctrl-n new", "ctrl-p project", "ctrl-o shell",
+			"ctrl-r rename", "ctrl-x stop", "ctrl-d remove"), a.terminalWidth()-4), "\n"),
 		"--bind=every(1):bg-transform(" + shellQuote(a.exe) + " list --refresh)",
 		"--bind=ctrl-p:bg-transform(" + shellQuote(a.exe) + " list --scope)"}
+	args = append(args, fzfLook()...)
 	cmd := a.command("fzf", args...)
 	cmd.Env = append(cmd.Environ(), "PIMUX_ROWS_FILE="+path, "PIMUX_SCOPE_FILE="+scope)
 	cmd.Stdin, cmd.Stderr = input, a.errOut
@@ -2248,7 +2250,7 @@ func (a *app) pickBuiltin() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	p := &picker{prompt: "pimux > ", footer: "enter jump/resume | ctrl-n new | ctrl-o shell | ctrl-r rename | esc close",
+	p := &picker{prompt: "pimux > ", footer: hints("enter jump/resume", "ctrl-n new", "ctrl-o shell", "ctrl-r rename", "esc close"),
 		items: list, expect: []string{"ctrl-n", "ctrl-o", "ctrl-r"}}
 	result, err := runPicker(a.ctx, p, items)
 	if err != nil {
@@ -2272,8 +2274,8 @@ func (a *app) pause(message, footer string) error {
 	if _, err := exec.LookPath("fzf"); err != nil {
 		return waitForKey(footer)
 	}
-	cmd := a.command("fzf", "--disabled", "--no-input", "--reverse", "--info=hidden", "--no-separator",
-		"--height=2", "--footer="+footer, "--bind=enter:abort")
+	cmd := a.command("fzf", append([]string{"--disabled", "--no-input", "--reverse", "--info=hidden", "--no-separator",
+		"--height=2", "--footer=" + footer, "--bind=enter:abort"}, fzfLook()...)...)
 	err := cmd.Run()
 	if exitCode(err) == 130 {
 		return nil

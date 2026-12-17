@@ -1056,7 +1056,7 @@ Path(os.environ["TEST_DIR"], "hook-context.json").write_text(json.dumps({"cwd": 
         result = self.run_script("pimux-new.sh", "unfinished@", NEW_CANCEL="1")
         self.assertEqual(result.returncode, 130, result.stderr)
         args = json.loads((self.root / "name-fzf.json").read_text())
-        self.assertIn("--footer=enter create | esc back", args)
+        self.assertIn("--footer=enter create · esc back", args)
         self.assertIn("--bind=enter:transform:if [ -n {q} ]; then echo accept-or-print-query; fi", args)
         self.assertFalse(any("blank to cancel" in arg for arg in args))
         self.assert_unchanged()
@@ -1089,10 +1089,10 @@ Path(os.environ["TEST_DIR"], "hook-context.json").write_text(json.dumps({"cwd": 
         self.tmux("set-option", "-p", "-t", "%0", "@agent_name", "pi")
         self.run_script("pimux.tmux")
         for state, icon, ansi, style in (
-            ("wait", "◆", "1;38;5;167", "#[fg=#FB4934]#[bold]"),
-            ("busy", "◌", "38;5;214", "#[fg=#FABD2F]"),
-            ("done", "✤", "38;5;142", "#[fg=#B8BB26]"),
-            ("", "▢", "38;5;142", "#[fg=#B8BB26]"),
+            ("wait", "◆", "1;38;2;234;105;98", "#[fg=#FB4934]#[bold]"),
+            ("busy", "◌", "38;2;216;166;87", "#[fg=#FABD2F]"),
+            ("done", "✤", "38;2;169;182;101", "#[fg=#B8BB26]"),
+            ("", "▢", "38;2;169;182;101", "#[fg=#B8BB26]"),
         ):
             with self.subTest(state=state):
                 self.tmux("set-option", "-p", "-t", "%0", "@agent_state", state)
@@ -2267,7 +2267,7 @@ fi
         self.assertIn("renamed", self.rows_text()[0])
         self.tmux("set-option", "-p", "-t", pane, "@agent_session", "Refactor auth")
         [row] = self.rows_text()
-        self.assertTrue(row.startswith("\x1b[38;5;142m▢\x1b[0m Refactor auth "), row)
+        self.assertTrue(row.startswith("\x1b[38;2;169;182;101m▢\x1b[0m Refactor auth "), row)
         self.assertEqual(row.count("Refactor auth"), 1)
         self.assertNotIn("renamed", row)
         modified = self.registry.stat().st_mtime_ns
@@ -3127,7 +3127,7 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
         self.assertEqual(self.prompts()[-1], f"Remove {workspace} and branch task? Safe removal is refused: "
                          "workspace has commits not merged into the main checkout's HEAD. "
                          "ctrl-d to force: discards 1 unmerged commit")
-        self.assertEqual(self.footers()[-1], "ctrl-d force | esc back")
+        self.assertEqual(self.footers()[-1], "ctrl-d force · esc back")
         self.assertNotIn("yes", (self.root / "name-fzf.json").read_text())
         self.assertEqual(self.action("remove", workspace, "yes").returncode, 130)
         self.assertTrue(workspace.exists())
@@ -3136,7 +3136,7 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
         self.action("remove", workspace, NEW_CANCEL="1")
         self.assertEqual(self.prompts()[-1], f"Remove {workspace} and branch task? Type y, yes or task to confirm: "
                                              "ctrl-d to force")
-        self.assertEqual(self.footers()[-1], "enter remove | ctrl-d force | esc back")
+        self.assertEqual(self.footers()[-1], "enter remove · ctrl-d force · esc back")
         result = self.action("remove", workspace, PROMPT_KEY="ctrl-d")
         self.assertEqual(result.returncode, 130, result.stderr)
         self.assertFalse(workspace.exists())
@@ -3275,8 +3275,13 @@ sys.exit(1)
         self.assertFalse(any("every(1),ctrl-r:reload-sync" in arg for arg in args))
         self.assertEqual(list(self.root.glob("pimux-list.*")), [])
         self.assertIn("--expect=ctrl-n,ctrl-o,ctrl-r,ctrl-x,ctrl-d", args)
-        self.assertIn("--footer=enter jump/resume | ctrl-n new | ctrl-p project | "
-                      "ctrl-o shell | ctrl-r rename | ctrl-x stop | ctrl-d remove", args)
+        # The footer's hints fold onto more lines where the popup is narrow.
+        self.assertIn("--footer=enter jump/resume · ctrl-n new · ctrl-p project · "
+                      "ctrl-o shell · ctrl-r rename · ctrl-x stop · ctrl-d remove",
+                      [arg.replace("\n", " · ") for arg in args])
+        # fzf is themed as the dashboard is: its marker, and no colours of fzf's own.
+        self.assertIn("--pointer=❯", args)
+        self.assertTrue(any(arg.startswith("--color=dark,fg:-1,bg:-1,") for arg in args), args)
         self.assertFalse(any(arg.startswith("--header") for arg in args))
 
     def test_refresh_is_silent_until_rows_change(self):
@@ -4873,8 +4878,8 @@ echo y
         self.wait_until(lambda: "@foo" in self.screen(picker), self.screen(picker))
         screen = self.screen(picker)
         self.assertTrue(screen.startswith("pimux >"), screen)
-        self.assertRegex(screen, r"1/1\n─+\n▌ ◆ task @foo +0\.0   repo with 'qu… blocked\n")
-        self.assertTrue(screen.endswith("\n  enter jump/resume | ctrl-n new | ctrl-o shell | ctrl-r rename | esc close"), screen)
+        self.assertRegex(screen, r"1/1\n─+\n❯ ◆ task @foo +0\.0   repo with 'qu… blocked\n")
+        self.assertTrue(screen.endswith("\n  enter jump/resume · ctrl-n new · ctrl-o shell · ctrl-r rename · esc close"), screen)
         self.keys(picker, "zz")
         self.wait_until(lambda: "0/1" in self.screen(picker), "the filter did not apply")
         self.keys(picker, "BSpace", "BSpace", "TAS")
@@ -4913,7 +4918,7 @@ echo y
         named = self.open_named("foo")
         picker = self.picker_pane(path, "dashboards", "--pick")
         self.wait_until(lambda: "foo@pimux" in self.screen(picker), "the dashboards did not show")
-        self.assertIn("▌ pimux                1 blocked · not running\n  foo@pimux            1 blocked\n", self.screen(picker))
+        self.assertIn("❯ pimux                1 blocked · not running\n  foo@pimux            1 blocked\n", self.screen(picker))
         self.keys(picker, "C-j", "Enter")
         self.wait_until(lambda: self.switched() == ["switch-client", "-t", named], "enter did not open the dashboard")
 

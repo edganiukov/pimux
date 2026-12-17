@@ -231,16 +231,17 @@ func (d *dashboard) facts(r row) facts {
 	return f
 }
 
-// A pull request's number in its state's colour, open or draft, then its
-// checks; a merged or closed one says so in words.
+// A pull request's number in grey, dimmer for a draft or closed one, then
+// its checks in their colour; a merged or closed one says so in words.
 func (p pull) badge() []note {
+	number := fmt.Sprintf("#%d", p.number)
 	switch p.state {
 	case "MERGED":
-		return []note{{mergedTone, fmt.Sprintf("#%d merged", p.number)}}
+		return []note{{lightTone, number}, {mergedTone, " merged"}}
 	case "CLOSED":
-		return []note{{detailTone, fmt.Sprintf("#%d closed", p.number)}}
+		return []note{{detailTone, number + " closed"}}
 	}
-	notes := []note{{okTone, fmt.Sprintf("#%d", p.number)}}
+	notes := []note{{lightTone, number}}
 	if p.draft {
 		notes[0].tone = detailTone
 	}

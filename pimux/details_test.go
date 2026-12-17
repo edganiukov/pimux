@@ -81,7 +81,7 @@ func TestDashboardFacts(t *testing.T) {
 		pulls: map[string]pulls{"/home/u/repo": {branches: map[string]pull{
 			"fix": {123, "OPEN", false, "✓", ""}}}},
 	})
-	want := facts{"+42", "−7", "↑2", []note{{okTone, "#123"}, {okTone, " ✓"}}}
+	want := facts{"+42", "−7", "↑2", []note{{lightTone, "#123"}, {okTone, " ✓"}}}
 	if got := d.facts(r); !reflect.DeepEqual(got, want) {
 		t.Fatalf("facts = %+v", got)
 	}
@@ -100,15 +100,15 @@ func TestDashboardFacts(t *testing.T) {
 	if got := d.facts(row{Path: "/home/u/repo"}); !reflect.DeepEqual(got, facts{adds: "+1", dels: "−0"}) {
 		t.Fatalf("main checkout = %+v", got)
 	}
-	// A pull request's number in its state's colour, then its checks; merged
+	// A pull request's number in grey, dimmer for a draft, then its checks; merged
 	// and closed say so in words.
 	for _, tc := range []struct {
 		p    pull
 		want []note
 	}{
 		{pull{4, "OPEN", true, "✗", ""}, []note{{detailTone, "#4"}, {dangerTone, " ✗"}}},
-		{pull{5, "OPEN", false, "…", ""}, []note{{okTone, "#5"}, {cautionTone, " …"}}},
-		{pull{6, "MERGED", false, "✓", ""}, []note{{mergedTone, "#6 merged"}}},
+		{pull{5, "OPEN", false, "…", ""}, []note{{lightTone, "#5"}, {cautionTone, " …"}}},
+		{pull{6, "MERGED", false, "✓", ""}, []note{{lightTone, "#6"}, {mergedTone, " merged"}}},
 		{pull{7, "CLOSED", false, "✗", ""}, []note{{detailTone, "#7 closed"}}},
 	} {
 		if got := tc.p.badge(); !reflect.DeepEqual(got, tc.want) {

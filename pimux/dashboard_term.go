@@ -444,7 +444,7 @@ func extendedKey(seq string) any {
 	return event
 }
 
-// SGR styles. Colour 15 is bright white, as Lip Gloss wrote it.
+// SGR styles.
 type style string
 
 func (s style) render(text string) string {
@@ -454,21 +454,42 @@ func (s style) render(text string) string {
 	return "\x1b[" + string(s) + "m" + text + "\x1b[m"
 }
 
+// The palette, the only place colours are named: the dashboard, the lists'
+// state icons (list.go), the built-in picker and fzf (fzfColors) draw with
+// it. Greys set the hierarchy: the default foreground for what matters
+// most, light for ordinary text, dim for secondary text, and a darker grey
+// for rules. Hue is kept for state, in soft gruvbox tones, and one accent
+// for the selection.
 const (
-	plainStyle   style = ""
-	boldStyle    style = "1"
-	headingStyle style = "1;97"
-	lightStyle   style = "38;5;249" // notes and main texts, a lighter grey than dim
-	dimStyle     style = "38;5;245"
-	ruleStyle    style = "38;5;240"
-	// The selected row's marker and name, and a selected heading, light blue.
-	selectStyle style = "38;5;153"
+	lightGrey, dimGrey, ruleGrey, bandGrey = "249", "245", "239", "236"
+	red, yellow, green                     = "#ea6962", "#d8a657", "#a9b665"
+	blue, purple                           = "#83a598", "#d3869b"
+)
+
+// A "#rrggbb" colour as a foreground style.
+func foreground(hex string) style {
+	var r, g, b int
+	fmt.Sscanf(hex, "#%02x%02x%02x", &r, &g, &b)
+	return style(fmt.Sprintf("38;2;%d;%d;%d", r, g, b))
+}
+
+const (
+	plainStyle  style = ""
+	boldStyle   style = "1"
+	lightStyle  style = "38;5;" + lightGrey // notes and main texts, a lighter grey than dim
+	dimStyle    style = "38;5;" + dimGrey
+	ruleStyle   style = "38;5;" + ruleGrey
+	cursorStyle style = "7" // reverse video, for the input's drawn cursor
+)
+
+var (
+	// The selection's accent: its marker and name, and a selected heading.
+	selectStyle = foreground(blue)
 	// The state icons' colours: waiting's red, busy's yellow, done's green.
-	errorStyle   style = "38;5;167"
-	cautionStyle style = "38;5;214"
-	okStyle      style = "38;5;142"
-	mergedStyle  style = "38;5;175" // the palette's purple, for a merged pull request
-	cursorStyle  style = "7"        // reverse video, for the input's drawn cursor
+	errorStyle   = foreground(red)
+	cautionStyle = foreground(yellow)
+	okStyle      = foreground(green)
+	mergedStyle  = foreground(purple) // a merged pull request
 )
 
 // The frames of a busy row's and the progress line's spinner.
@@ -477,7 +498,7 @@ var spinner = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"
 func (m *dashboardModel) spinner() string { return cautionStyle.render(spinner[m.spin%len(spinner)]) }
 
 // The colours of dashboard.go's notes: above the input line and in rows' details.
-var tones = [...]style{titleTone: boldStyle, detailTone: dimStyle, plainTone: plainStyle,
+var tones = [...]style{titleTone: boldStyle, detailTone: dimStyle, lightTone: lightStyle, plainTone: plainStyle,
 	cautionTone: cautionStyle, dangerTone: errorStyle, failTone: boldStyle + ";" + errorStyle,
 	okTone: okStyle, mergedTone: mergedStyle}
 
@@ -489,6 +510,26 @@ var logo = func() [2]string {
 		style(blue).render("█▀") + " " + style(yellow).render("█"),
 	}
 }()
+
+// The header's counts, in light grey; only agents awaiting input, which
+// come first, take their state's colour.
+func summaryText(summary string) string {
+	if count, rest, ok := strings.Cut(summary, " awaiting input"); ok && count != "" && strings.Trim(count, "0123456789") == "" {
+		return errorStyle.render(count+" awaiting input") + lightStyle.render(rest)
+	}
+	return lightStyle.render(summary)
+}
+
+// The hint under the input, dim; the Vim keys' mode word that starts it
+// stands out a little.
+func hintText(hint string) string {
+	for _, mode := range []string{"NORMAL", "INSERT", "COMMAND"} {
+		if rest, ok := strings.CutPrefix(hint, mode); ok && (rest == "" || strings.HasPrefix(rest, " ")) {
+			return (boldStyle + ";" + lightStyle).render(mode) + dimStyle.render(rest)
+		}
+	}
+	return dimStyle.render(hint)
+}
 
 // The most lines a task takes on screen, so that the list keeps its room.
 const taskLines = 8
@@ -504,7 +545,7 @@ func (m *dashboardModel) view() []string {
 	// The header stands off the screen's edge, in line with the headings,
 	// with two blank lines below it. As in claude agents: Pi's version, what
 	// new sessions start with, and under them, past the logo, the counts.
-	title := headingStyle.render("Pi")
+	title := boldStyle.render("Pi")
 	if d.version != "" {
 		title += dimStyle.render(" v" + d.version)
 	}
@@ -515,8 +556,8 @@ func (m *dashboardModel) view() []string {
 	top := []string{
 		"",
 		"  " + logo[0] + "  " + title,
-		"  " + logo[1] + "  " + lightStyle.render(d.newSessions()),
-		"        " + lightStyle.render(d.summary()),
+		"  " + logo[1] + "  " + dimStyle.render(d.newSessions()),
+		"        " + summaryText(d.summary()),
 		"",
 		"",
 	}
@@ -581,7 +622,7 @@ func (m *dashboardModel) view() []string {
 	}
 	// The command line's completions, Vim's wildmenu, just above it.
 	if d.cmd.open && d.cmd.menu && d.prompt == noPrompt {
-		line := d.cmd.menuLine(m.width-2, dimStyle.render, (boldStyle + ";" + selectStyle).render)
+		line := d.cmd.menuLine(m.width-2, dimStyle.render, selectStyle.render)
 		bottom = append(bottom, "  "+clip(line, m.width-2))
 	}
 	rule := ruleStyle.render(strings.Repeat("─", m.width))
@@ -602,7 +643,7 @@ func (m *dashboardModel) view() []string {
 	case d.status != "" && d.prompt == noPrompt:
 		bottom = append(bottom, "  "+okStyle.render(d.status))
 	default:
-		bottom = append(bottom, "  "+dimStyle.render(d.hint()))
+		bottom = append(bottom, "  "+hintText(d.hint()))
 	}
 
 	body, first, last := m.body()
@@ -765,12 +806,12 @@ func (m *dashboardModel) body() ([]string, int, int) {
 	}
 	// A heading starts in the rows' icon column, and its description in
 	// their names'. It can be selected, as a row is, and is then marked in
-	// the same column, in light blue, so that nothing moves; folded, it says
-	// how many rows it hides.
+	// the same column, in the accent, so that nothing moves; folded, it says
+	// how many rows it hides. Headings are labels, quieter than their rows.
 	for _, s := range sections {
-		heading := "    " + headingStyle.render(s.title)
+		heading := "    " + dimStyle.render(s.title)
 		if s.id == d.selected {
-			heading = "  " + selectStyle.render("❯") + " " + (boldStyle + ";" + selectStyle).render(s.title)
+			heading = "  " + selectStyle.render("❯") + " " + selectStyle.render(s.title)
 			first, last = len(lines), len(lines)
 		}
 		if s.folded {
@@ -880,7 +921,7 @@ func (c columns) block(r row, f facts) string {
 		// The signs line up: additions to the right, deletions to the left.
 		diff := strings.Repeat(" ", c.adds+1+c.dels)
 		if f.adds != "" {
-			diff = strings.Repeat(" ", c.adds-textWidth(f.adds)) + okStyle.render(f.adds) + " " + pad(errorStyle.render(f.dels), c.dels)
+			diff = strings.Repeat(" ", c.adds-textWidth(f.adds)) + count(f.adds, okStyle) + " " + pad(count(f.dels, errorStyle), c.dels)
 		}
 		parts = append(parts, diff)
 	}
@@ -894,6 +935,14 @@ func (c columns) block(r row, f facts) string {
 		parts = append(parts, strings.Repeat(" ", c.age-textWidth(r.Age))+dimStyle.render(r.Age))
 	}
 	return strings.Join(parts, "  ")
+}
+
+// A count of changed lines in its colour, or dim when it is zero.
+func count(text string, colour style) string {
+	if strings.Trim(text, "+−-0") == "" {
+		colour = dimStyle
+	}
+	return colour.render(text)
 }
 
 // Whether a row's main text gets its minimum, or all of it if less, beside
@@ -918,13 +967,18 @@ func notesText(notes []note) string {
 // line, against the right edge too. A row an action waits on or runs on has
 // the action's mark for its icon, and is dimmed. Rows are nested under their
 // heading, the selected one marked in its column, its marker and name in
-// light blue.
+// the accent.
 func (c columns) render(r row, selected bool, mark string, width int, f facts) []string {
 	_, icon, _ := stateDisplay(r.State)
 	marker, name, text := "    ", plainStyle, lightStyle
-	// A waiting agent's question keeps its state's colour.
-	if r.State == wait {
-		text = errorStyle
+	switch r.State {
+	case wait:
+		// A waiting agent's question is what matters most; its icon alone
+		// carries the state's colour.
+		text = plainStyle
+	case "stopped":
+		// A stopped session is quieter than a live one.
+		name, text = lightStyle, dimStyle
 	}
 	if mark != "" {
 		icon, name, text = mark, dimStyle, dimStyle

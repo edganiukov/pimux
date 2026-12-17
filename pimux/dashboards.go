@@ -144,7 +144,7 @@ func (a *app) pickFrom(entries []dashboardEntry) error {
 		for _, e := range entries {
 			items = append(items, newPickItem(e.session(), e.label()))
 		}
-		result, err := runPicker(a.ctx, &picker{prompt: "dashboard > ", footer: "enter open | esc close", items: items}, nil)
+		result, err := runPicker(a.ctx, &picker{prompt: "dashboard > ", footer: hints("enter open", "esc close"), items: items}, nil)
 		if err != nil || result.key == "" {
 			return err
 		}
@@ -154,8 +154,8 @@ func (a *app) pickFrom(entries []dashboardEntry) error {
 	for i, e := range entries {
 		fmt.Fprintf(&lines, "%d%s%s%s%s\n", i, sep, e.session(), sep, e.label())
 	}
-	cmd := a.command("fzf", "--delimiter="+sep, "--with-nth=3", "--no-sort", "--reverse",
-		"--info=hidden", "--prompt=dashboard > ", "--footer=enter open | esc close")
+	cmd := a.command("fzf", append([]string{"--delimiter=" + sep, "--with-nth=3", "--no-sort", "--reverse",
+		"--info=hidden", "--prompt=dashboard > ", "--footer=" + hints("enter open", "esc close")}, fzfLook()...)...)
 	cmd.Stdin, cmd.Stderr = strings.NewReader(lines.String()), a.errOut
 	out, err := cmd.Output()
 	if exitCode(err) == 1 || exitCode(err) == 130 {

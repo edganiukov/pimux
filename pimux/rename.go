@@ -394,12 +394,12 @@ func (a *app) renameFromList(target string) (outcome, error) {
 // built-in one.
 func (a *app) askName(question, value string) (string, error) {
 	if _, err := exec.LookPath("fzf"); err != nil {
-		answer, ok, err := runLinePrompt(a.ctx, &linePrompt{header: question, prompt: "> ", footer: "enter rename | esc back",
+		answer, ok, err := runLinePrompt(a.ctx, &linePrompt{header: question, prompt: "> ", footer: hints("enter rename", "esc back"),
 			text: value, cursor: len(value)})
 		if err == nil && !ok {
 			err = Err
 		}
 		return answer, err
 	}
-	return a.ask(question, "enter rename | esc back", "--query="+value)
+	return a.ask(question, hints("enter rename", "esc back"), "--query="+value)
 }

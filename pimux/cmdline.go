@@ -46,26 +46,62 @@ type exCommand struct {
 	bang  bool     // takes a !
 	arg   argKind
 	usage string
+	about string // what it does, for :help
 	run   func(d *dashboard, bang bool, arg string) effect
 }
 
 // The commands, in the order tab offers them.
 var exCommands = []exCommand{
-	{names: []string{"new"}, arg: optionalArg, usage: ":new [name, name@ or name@base]", run: (*dashboard).exNew},
-	{names: []string{"task"}, bang: true, arg: neededArg, usage: ":task[!] <task>", run: (*dashboard).exTask},
-	{names: []string{"open", "o"}, arg: optionalArg, usage: ":open [name]", run: (*dashboard).exOpen},
-	{names: []string{"rename", "ren"}, arg: neededArg, usage: ":rename <name>", run: (*dashboard).exRename},
-	{names: []string{"stop"}, bang: true, usage: ":stop[!]", run: (*dashboard).exStop},
-	{names: []string{"remove", "rm"}, bang: true, usage: ":remove[!]", run: (*dashboard).exRemove},
-	{names: []string{"clean"}, bang: true, usage: ":clean[!]", run: (*dashboard).exClean},
-	{names: []string{"shell", "sh"}, usage: ":shell", run: session((*dashboard).cmdShell)},
-	{names: []string{"pin"}, usage: ":pin", run: session((*dashboard).cmdPin)},
-	{names: []string{"prs"}, usage: ":prs", run: plain((*dashboard).cmdPulls)},
-	{names: []string{"project"}, usage: ":project", run: plain((*dashboard).cmdScope)},
-	{names: []string{"group"}, arg: optionalArg, usage: ":group [status or dir]", run: (*dashboard).exGroup},
-	{names: []string{"refresh"}, usage: ":refresh", run: plain((*dashboard).cmdRefresh)},
-	{names: []string{"help", "h"}, usage: ":help", run: plain((*dashboard).exHelp)},
-	{names: []string{"quit", "q"}, bang: true, usage: ":q[!]", run: (*dashboard).exQuit},
+	{names: []string{"new"}, arg: optionalArg, usage: ":new [name[@[base]]]", run: (*dashboard).exNew,
+		about: "create a session: name (no worktree), name@ or name@base (worktree); alone, the name input"},
+	{names: []string{"task"}, bang: true, arg: neededArg, usage: ":task[!] <task>", run: (*dashboard).exTask,
+		about: "start a session for a task in a worktree; ! without a worktree"},
+	{names: []string{"open", "o"}, arg: optionalArg, usage: ":open [name]", run: (*dashboard).exOpen,
+		about: "open or resume the selected session, or the one named"},
+	{names: []string{"rename", "ren"}, arg: neededArg, usage: ":rename <name>", run: (*dashboard).exRename,
+		about: "rename the session: Pi and tmux"},
+	{names: []string{"stop"}, bang: true, usage: ":stop[!]", run: (*dashboard).exStop,
+		about: "stop Pi, after the prompt; ! skips the prompt"},
+	{names: []string{"remove", "rm"}, bang: true, usage: ":remove[!]", run: (*dashboard).exRemove,
+		about: "remove the workspace or manual session, after the prompt; ! skips it, only if safe"},
+	{names: []string{"clean"}, bang: true, usage: ":clean[!]", run: (*dashboard).exClean,
+		about: "remove the merged workspaces, after the prompt; ! skips the prompt"},
+	{names: []string{"shell", "sh"}, usage: ":shell", run: session((*dashboard).cmdShell),
+		about: "shell in the agent's worktree"},
+	{names: []string{"pin"}, usage: ":pin", run: session((*dashboard).cmdPin),
+		about: "pin the session, or unpin it"},
+	{names: []string{"prs"}, usage: ":prs", run: plain((*dashboard).cmdPulls),
+		about: "pull requests; again to close"},
+	{names: []string{"project"}, usage: ":project", run: plain((*dashboard).cmdScope),
+		about: "this project only, or all projects"},
+	{names: []string{"group"}, arg: optionalArg, usage: ":group [status or dir]", run: (*dashboard).exGroup,
+		about: "by status or by directory; alone, the other"},
+	{names: []string{"refresh"}, usage: ":refresh", run: plain((*dashboard).cmdRefresh),
+		about: "refresh"},
+	{names: []string{"help", "h"}, usage: ":help", run: plain((*dashboard).exHelp),
+		about: "list the commands; ? lists the keys"},
+	{names: []string{"quit", "q"}, bang: true, usage: ":q[!]", run: (*dashboard).exQuit,
+		about: "go back to the previous session; ! quits the dashboard"},
+}
+
+// :help's lines, one for each command: its name with its ! and arguments,
+// then its short forms, and what it does.
+func commandHelp() [][2]string {
+	var lines [][2]string
+	for _, c := range exCommands {
+		form := ":" + c.names[0]
+		if c.bang {
+			form += "[!]"
+		}
+		if _, args, ok := strings.Cut(c.usage, " "); ok {
+			form += " " + args
+		}
+		for _, short := range c.names[1:] {
+			form += ", :" + short
+		}
+		lines = append(lines, [2]string{form, c.about})
+	}
+	return lines
 }
 
 func plain(f func(*dashboard) effect) func(*dashboard, bool, string) effect {
@@ -495,8 +531,9 @@ func (d *dashboard) exGroup(_ bool, by string) effect {
 	return d.cmdGroup()
 }
 
+// :help lists the commands, where ? lists the keys.
 func (d *dashboard) exHelp() effect {
-	d.help = true
+	d.help, d.helpCommands = true, true
 	return effect{}
 }
 

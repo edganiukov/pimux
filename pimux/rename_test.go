@@ -99,7 +99,7 @@ func TestSavedRenameSurvivesDiscovery(t *testing.T) {
 }
 
 func TestLinePrompt(t *testing.T) {
-	p := &linePrompt{header: "Rename task (Pi and tmux session):", prompt: "> ", footer: "enter rename | esc back",
+	p := &linePrompt{header: "Rename task (Pi and tmux session):", prompt: "> ", footer: "enter rename · esc back",
 		text: "task", cursor: 4, width: 40, height: 6}
 	for _, k := range []key{{name: "backspace"}, {"s", "s"}, {name: "home"}, {"x", "x"}, {name: "end"}, {text: "-a\nb "}} {
 		if done, _ := p.update(k); done {
@@ -123,7 +123,7 @@ func TestLinePrompt(t *testing.T) {
 		}
 	}
 	if len(lines) != 6 || plain[0] != "  Rename task (Pi and tmux session):" || plain[1] != "> xtass-a  " ||
-		plain[5] != "  enter rename | esc back" {
+		plain[5] != "  enter rename · esc back" {
 		t.Fatalf("view = %q", plain)
 	}
 	// On one line, the input still shows.
