@@ -4786,6 +4786,20 @@ echo y
         self.assertIn("▢ other @foo\n    ▢ plain\n", self.screen(unnamed))
 
     def test_left_key_goes_to_the_owner_dashboard_or_offers_the_running_ones(self):
+        # With no dashboards running, explicit pimux dashboards reports it and
+        # never opens a popup or empty picker (including outside tmux with no server).
+        for env in ({}, {"TMUX": "", "TEST_SOCKET": str(self.root / "absent.sock")}):
+            with self.subTest(empty_env=env):
+                result = self.pimux("dashboards", **env)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertIn("no running dashboards", result.stdout)
+                self.assertIsNone(self.recorded("display-popup"))
+                self.assertFalse((self.root / "fzf.json").exists())
+        result = self.pimux("dashboards", "--pick")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertIn("no running dashboards", result.stdout)
+        self.assertFalse((self.root / "fzf.json").exists())
+
         named = self.open_named("foo")
         result = self.pimux("--name", "foo", "new", "task@")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -4801,14 +4815,24 @@ echo y
                 result = self.pimux(*command, TMUX_PANE=pane)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.switched(), ["switch-client", "-t", named])
-        # From inside a dashboard the key offers the dashboards, to pick another.
+        # From inside a dashboard the key offers the running dashboards, even if only one runs.
         (self.root / "switch.json").unlink()
         self.assertEqual(self.pimux("toggle", TMUX_PANE=named).returncode, 0)
         self.assertIsNone(self.switched())
         self.assertIn("dashboards --pick", self.recorded("display-popup")[-1])
         (self.root / "display-popup.args").unlink()
-        # Without an owner, the key offers the dashboards, here with fzf in a popup.
+        # From an ownerless pane, prefix+Left jumps directly to the sole running
+        # named dashboard without a popup or creating the plain one.
         self.tmux("run-shell", "-t", "%0", binding)
+        self.assertIsNone(self.recorded("display-popup"))
+        self.assertEqual(self.switched(), ["switch-client", "-t", named])
+        self.assertEqual(self.tmux("show-option", "-gqv", "@pimux_native_pane"), "")
+        self.assertNotIn("pimux", self.tmux("list-sessions", "-F", "#{session_name}").splitlines())
+        # Explicit pimux dashboards still opens the picker for a sole running
+        # dashboard, listing only running ones (no placeholder for the stopped default).
+        (self.root / "switch.json").unlink()
+        result = self.pimux("dashboards", TMUX_PANE="%0")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
         popup = self.recorded("display-popup")
         self.assertIsNotNone(popup)
         self.assertIsNone(self.switched())
@@ -4820,18 +4844,23 @@ echo y
                        check=True, timeout=10)
         self.assertEqual(self.switched(), ["switch-client", "-t", named])
         rows = (self.root / "rows").read_text().splitlines()
-        self.assertEqual([row.split(SEP)[1] for row in rows], ["pimux", "foo@pimux"])
-        self.assertIn("not running", rows[0])
+        self.assertEqual([row.split(SEP)[1] for row in rows], ["foo@pimux"])
+        self.assertNotIn("not running", "\n".join(rows))
         # Ownerless Pi on Pi's ← falls back to the unnamed dashboard, never creating it.
         (self.root / "switch.json").unlink()
         self.assertEqual(self.pimux("back", TMUX_PANE="%0").returncode, 0)
         self.assertIsNone(self.switched())
-        # With no named dashboard running, the key toggles the unnamed one.
+        # With zero dashboards running, the key starts and opens the unnamed one.
         self.tmux("kill-session", "-t", "=foo@pimux")
         (self.root / "display-popup.args").unlink()
         self.tmux("run-shell", "-t", "%0", binding)
         unnamed = self.tmux("show-option", "-gqv", "@pimux_native_pane")
         self.assertTrue(unnamed)
+        self.assertEqual(self.switched(), ["switch-client", "-t", unnamed])
+        self.assertIsNone(self.recorded("display-popup"))
+        # Already running as the sole dashboard, it switches directly too.
+        (self.root / "switch.json").unlink()
+        self.tmux("run-shell", "-t", "%0", binding)
         self.assertEqual(self.switched(), ["switch-client", "-t", unnamed])
         self.assertIsNone(self.recorded("display-popup"))
         # An owner dashboard that is not running is created.
@@ -4843,6 +4872,17 @@ echo y
         named = self.tmux("show-option", "-gqv", "@pimux_native_pane_foo")
         self.assertEqual(self.tmux("display-message", "-p", "-t", named, "#{session_name}"), "foo@pimux")
         self.assertEqual(self.switched(), ["switch-client", "-t", named])
+        # With multiple dashboards running, prefix+Left offers the picker with default first.
+        (self.root / "switch.json").unlink()
+        self.tmux("run-shell", "-t", "%0", binding)
+        popup = self.recorded("display-popup")
+        self.assertIsNotNone(popup)
+        subprocess.run(["sh", "-c", popup[-1]], cwd=self.repo, env=dict(self.env, PICK="pimux"),
+                       check=True, timeout=10)
+        self.assertEqual(self.switched(), ["switch-client", "-t", unnamed])
+        rows = (self.root / "rows").read_text().splitlines()
+        self.assertEqual([row.split(SEP)[1] for row in rows], ["pimux", "foo@pimux"])
+        self.assertNotIn("not running", "\n".join(rows))
 
     def without_fzf(self):
         """A PATH with the stubs but no fzf, even where fzf is installed."""
@@ -4914,11 +4954,30 @@ echo y
                         == "picked|picked", "ctrl-r did not rename")
         self.wait_until(lambda: "◆ picked" in self.screen(picker), "the list did not come back")
         self.keys(picker, "Escape")
-        # The dashboard picker.
+        # The dashboard picker: empty without running dashboards, then named alone,
+        # then default first once running too.
+        for args in (("dashboards",), ("dashboards", "--pick")):
+            with self.subTest(args=args):
+                result = self.pimux(*args, PATH=path)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertIn("no running dashboards", result.stdout)
+                self.assertIsNone(self.recorded("display-popup"))
         named = self.open_named("foo")
         picker = self.picker_pane(path, "dashboards", "--pick")
         self.wait_until(lambda: "foo@pimux" in self.screen(picker), "the dashboards did not show")
-        self.assertIn("❯ pimux                1 blocked · not running\n  foo@pimux            1 blocked\n", self.screen(picker))
+        screen = self.screen(picker)
+        self.assertIn("1/1\n", screen)
+        self.assertIn("❯ foo@pimux            1 blocked\n", screen)
+        self.assertNotIn("not running", screen)
+        self.keys(picker, "Enter")
+        self.wait_until(lambda: self.switched() == ["switch-client", "-t", named], "enter did not open the dashboard")
+        self.open_dashboard()
+        picker = self.picker_pane(path, "dashboards", "--pick")
+        self.wait_until(lambda: "foo@pimux" in self.screen(picker), "the dashboards did not show")
+        screen = self.screen(picker)
+        self.assertIn("2/2\n", screen)
+        self.assertIn("❯ pimux                1 blocked\n  foo@pimux            1 blocked\n", screen)
+        self.assertNotIn("not running", screen)
         self.keys(picker, "C-j", "Enter")
         self.wait_until(lambda: self.switched() == ["switch-client", "-t", named], "enter did not open the dashboard")
 

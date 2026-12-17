@@ -194,15 +194,15 @@ The plain `pimux` dashboard still lists everything, including manual Pi
 sessions, and tags sessions owned by a named dashboard with `@foo`, as does
 prefix + a.
 
-Inside any dashboard, **prefix + <-** offers the dashboards in a picker, even
-when only the plain one runs, to switch to another; `Esc` (or `:q` with Vim
-keys) leaves a dashboard. From a session with an owner it opens that
-dashboard, starting it if needed. From any other pane it opens the plain
-dashboard, or, while a named dashboard is running, offers the picker of the
-running dashboards. The picker opens in a popup the same size as prefix + a's (fzf, or the
-built-in picker without it). `pimux dashboards` opens the same picker, or runs
-it in the terminal outside tmux. Pi’s **<-** returns to the owner dashboard, else the plain one,
-if running.
+Inside any dashboard, **prefix + <-** opens a picker of the running dashboards,
+even when only one runs; `Esc` (or `:q` with Vim keys) leaves a dashboard.
+From a session with an owner it opens that dashboard, starting it if needed.
+From any other pane it opens the sole running dashboard (starting the plain one
+if none run), or the picker when several run. The picker opens in a popup the
+same size as prefix + a's (fzf, or the built-in picker without it). `pimux
+dashboards` opens it directly (or in the terminal outside tmux), reporting when
+none are running. Pi’s **<-** returns to the owner dashboard, else the plain
+one, if running.
 
 ## Setup and updates
 

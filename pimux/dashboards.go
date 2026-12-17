@@ -12,11 +12,10 @@ import (
 // This file holds what moves between them: prefix + Left and the dashboard
 // picker (pimux dashboards).
 
-// A dashboard the picker offers: the unnamed one always, named ones while
-// they run, with how many of their agents are blocked and working.
+// A running dashboard the picker offers, with how many of its agents are
+// blocked and working.
 type dashboardEntry struct {
 	name             string // "" for the unnamed dashboard
-	running          bool
 	blocked, working int
 }
 
@@ -31,9 +30,6 @@ func (e dashboardEntry) label() string {
 	if e.working > 0 {
 		parts = append(parts, fmt.Sprintf("%d working", e.working))
 	}
-	if !e.running {
-		parts = append(parts, "not running")
-	}
 	text := e.session()
 	if len(parts) > 0 {
 		text = fmt.Sprintf("%-20s %s", text, strings.Join(parts, " · "))
@@ -44,16 +40,25 @@ func (e dashboardEntry) label() string {
 func (a *app) dashboardEntries() ([]dashboardEntry, error) {
 	text, err := a.output("tmux", "list-sessions", "-F", "#{session_name}"+sep+"#{@pimux_dashboard}")
 	if err != nil {
+		if os.Getenv("TMUX") == "" && exitCode(err) == 1 {
+			return nil, nil // no server yet: no running dashboards
+		}
 		return nil, err
 	}
-	entries := []dashboardEntry{{running: a.dashboardPane("").ID != ""}}
+	var entries []dashboardEntry
+	if a.dashboardPane("").ID != "" {
+		entries = append(entries, dashboardEntry{})
+	}
 	for _, line := range strings.Split(text, "\n") {
 		session, marker, _ := strings.Cut(line, sep)
 		if name, ok := dashboardName(session); ok && name != "" && marker == "1" {
-			entries = append(entries, dashboardEntry{name: name, running: true})
+			entries = append(entries, dashboardEntry{name: name})
 		}
 	}
-	slices.SortFunc(entries[1:], func(x, y dashboardEntry) int { return strings.Compare(x.name, y.name) })
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	slices.SortFunc(entries, func(x, y dashboardEntry) int { return strings.Compare(x.name, y.name) })
 	panes, err := a.panes()
 	if err != nil {
 		return nil, err
@@ -76,16 +81,17 @@ func (a *app) dashboardEntries() ([]dashboardEntry, error) {
 	return entries, nil
 }
 
-// What prefix + Left runs: inside a dashboard, offer the dashboards, even
-// if only the unnamed one runs, to pick another; else go to the dashboard
-// owning the pane's session. From any other pane, offer the running
-// dashboards, or toggle the unnamed one while no named one runs. Esc, or
-// :q in the Vim keymap, leaves a dashboard.
+// What prefix + Left runs: inside a dashboard, offer the running dashboards,
+// even if only this one runs, to pick another; else go to the dashboard
+// owning the pane's session. From any other pane, open the sole running
+// dashboard (or start the unnamed one if none run), or offer the running
+// dashboards when more than one runs. Esc, or :q in the Vim keymap, leaves a
+// dashboard.
 func (a *app) toggle() error {
 	caller := a.callerPane()
 	if caller.Native {
 		entries, err := a.dashboardEntries()
-		if err != nil {
+		if err != nil || len(entries) == 0 {
 			return err
 		}
 		return a.showEntries(entries)
@@ -95,7 +101,10 @@ func (a *app) toggle() error {
 		return a.openDashboard()
 	}
 	entries, err := a.dashboardEntries()
-	if err != nil || len(entries) == 1 {
+	if err != nil || len(entries) <= 1 {
+		if err == nil && len(entries) == 1 {
+			a.name = entries[0].name
+		}
 		return a.openDashboard()
 	}
 	return a.showEntries(entries)
@@ -106,15 +115,19 @@ func (a *app) toggle() error {
 func (a *app) showDashboards() error {
 	entries, err := a.dashboardEntries()
 	if err != nil {
-		if os.Getenv("TMUX") != "" {
-			return err
-		}
-		entries = []dashboardEntry{{}} // no server yet: only the unnamed one
+		return err
+	}
+	if len(entries) == 0 {
+		_, err := fmt.Fprintln(a.out, "pimux: no running dashboards")
+		return err
 	}
 	return a.showEntries(entries)
 }
 
 func (a *app) showEntries(entries []dashboardEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
 	if os.Getenv("TMUX") == "" {
 		return a.pickFrom(entries)
 	}
@@ -139,6 +152,10 @@ func (a *app) pickDashboard() error {
 }
 
 func (a *app) pickFrom(entries []dashboardEntry) error {
+	if len(entries) == 0 {
+		_, err := fmt.Fprintln(a.out, "pimux: no running dashboards")
+		return err
+	}
 	if _, err := exec.LookPath("fzf"); err != nil {
 		var items []pickItem
 		for _, e := range entries {
