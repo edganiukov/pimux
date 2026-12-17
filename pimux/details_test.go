@@ -148,9 +148,9 @@ func TestDashboardFetchesDetails(t *testing.T) {
 	if e := d.update(rowsResult{rows: rows}); e.kind != "" {
 		t.Fatalf("only stale pull requests wait for stale changes = %+v", e)
 	}
-	// Ctrl-E fetches everything again.
-	press(d, "ctrl+e")
+	// Ctrl-Y fetches everything again.
+	press(d, "ctrl+y")
 	if e = d.update(rowsResult{rows: rows}); e.kind != "details" || len(e.paths) != 2 || e.fresh != nil {
-		t.Fatalf("after ctrl-e = %+v", e)
+		t.Fatalf("after ctrl-y = %+v", e)
 	}
 }

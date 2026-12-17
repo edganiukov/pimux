@@ -418,7 +418,8 @@ func TestDashboardKeys(t *testing.T) {
 		{nil, "ctrl+x", effect{kind: "ask-stop", target: "%1", request: &promptRequest{key: "ctrl+x", target: "%1"}}},
 		{[]string{"down", "down", "down"}, "ctrl+d", effect{kind: "ask-remove", target: "%2", request: &promptRequest{key: "ctrl+d", target: "%2"}}},
 		{nil, "ctrl+p", effect{kind: "scope"}},
-		{nil, "ctrl+e", effect{kind: "rows"}},
+		{nil, "ctrl+y", effect{kind: "rows"}},
+		{nil, "ctrl+e", effect{kind: "prs", target: "/src/api", count: 1}},
 		{nil, "ctrl+r", effect{}},
 		{nil, "esc", effect{kind: "last"}},
 		{nil, "ctrl+c", effect{kind: "quit"}},
@@ -1276,7 +1277,7 @@ func TestDashboardLineEditing(t *testing.T) {
 		{"one\ntw|o\nthree", key{name: "home"}, "one\n|two\nthree"},
 		{"one\ntw|o\nthree", key{name: "ctrl+a"}, "one\n|two\nthree"},
 		{"one\nt|wo\nthree", key{name: "end"}, "one\ntwo|\nthree"},
-		{"one\nt|wo", key{name: "ctrl+e"}, "one\nt|wo"}, // ctrl-e refreshes instead
+		{"one\nt|wo", key{name: "ctrl+e"}, "one\nt|wo"}, // ctrl-e opens pull requests instead
 		// Editing happens at the cursor.
 		{"ac|d", key{name: "left"}, "a|cd"},
 		{"a|cd", key{name: "b", text: "b"}, "ab|cd"},
@@ -1551,20 +1552,20 @@ func TestDashboardRename(t *testing.T) {
 	if press(d, "ctrl+r"); d.prompt != renamePrompt || d.input != "shell" || d.notes()[1].text != "tmux session · branch and worktree kept" {
 		t.Fatalf("session: prompt %d, input %q", d.prompt, d.input)
 	}
-	// Ctrl-R is listed in the help, and Ctrl-E refreshes.
+	// Ctrl-R is listed in the help, and Ctrl-Y refreshes.
 	if !slices.Contains(dashboardKeys, [2]string{"ctrl-r", "rename the session: Pi and tmux"}) ||
-		!slices.Contains(dashboardKeys, [2]string{"ctrl-e", "refresh"}) {
-		t.Fatal("help does not list ctrl-r and ctrl-e")
+		!slices.Contains(dashboardKeys, [2]string{"ctrl-y", "refresh"}) {
+		t.Fatal("help does not list ctrl-r and ctrl-y")
 	}
 }
 
-func TestDashboardCtrlERefreshesInEveryMode(t *testing.T) {
+func TestDashboardCtrlYRefreshesInEveryMode(t *testing.T) {
 	for _, mode := range []inputMode{promptMode, nameMode, searchMode} {
 		d := loadedDashboard()
 		d.setMode(mode)
 		typeText(d, "ab")
 		press(d, "left")
-		if e := press(d, "ctrl+e"); e.kind != "rows" || !d.reload || d.cursor != 1 {
+		if e := press(d, "ctrl+y"); e.kind != "rows" || !d.reload || d.cursor != 1 {
 			t.Fatalf("mode %d: %+v, reload %v, cursor %d", mode, e, d.reload, d.cursor)
 		}
 		// End still goes to the end.

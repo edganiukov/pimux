@@ -46,7 +46,7 @@ type check struct{ Status, Conclusion, State string }
 
 // What to fetch, one fetch at a time: changes every 5s per workspace, and
 // with them pull requests for main checkouts not fetched in the last minute.
-// Ctrl-E fetches everything again.
+// Ctrl-Y fetches everything again.
 func (d *dashboard) fetchDetails() effect {
 	if d.detailing {
 		return effect{}

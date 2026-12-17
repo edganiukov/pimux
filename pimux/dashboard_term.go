@@ -506,7 +506,7 @@ func (m *dashboardModel) view() []string {
 	// past its end.
 	var field []string
 	atRow, atOff := 0, 0
-	if d.mode == promptMode && (d.prompt == noPrompt || d.prompt == failure) {
+	if d.mode == promptMode && !(d.prs.open && d.prompt == noPrompt) && (d.prompt == noPrompt || d.prompt == failure) {
 		var lines []string
 		lines, atRow, atOff = wrapAt(input, d.inputCursor(), m.width-3)
 		start := min(max(len(lines)-taskLines, 0), atRow)
@@ -556,13 +556,16 @@ func (m *dashboardModel) view() []string {
 
 	body, first, last := m.body()
 	height := max(m.height-len(top)-len(bottom), 0)
-	// The peek panel takes the lower half of the list's room, but at least
-	// peekMin lines, and the list scrolls in the rest.
+	// The peek panel, or the pull request panel, takes the lower half of
+	// the list's room, but at least peekMin lines, and the list scrolls in
+	// the rest.
 	var panel []string
-	if d.peek.open {
-		panel = m.peekPanel(min(max(height/2, peekMin), height))
-		height -= len(panel)
+	if n := min(max(height/2, peekMin), height); d.peek.open {
+		panel = m.peekPanel(n)
+	} else if d.prs.open {
+		panel = m.panel(n, d.prs.title(), d.prs.lines(n-1, m.width))
 	}
+	height -= len(panel)
 	// Scroll only as far as needed to show the selected row, with its details
 	// when they wrap, and the two lines above it.
 	off := min(m.offset, max(len(body)-height, 0))
@@ -650,16 +653,10 @@ func (m *dashboardModel) peekPanel(n int) []string {
 	}
 	d := &m.d
 	d.peek.height = n - 1
-	title, note := d.peek.title, d.peek.note
-	rule := ruleStyle.render(strings.Repeat("─", m.width))
-	if title != "" {
-		rule = ruleStyle.render("──") + dimStyle.render(" "+title+" ") +
-			ruleStyle.render(strings.Repeat("─", max(m.width-textWidth(title)-4, 0)))
-	}
-	lines := []string{rule}
+	var lines []string
 	switch {
-	case note != "":
-		lines = append(lines, "  "+dimStyle.render(note))
+	case d.peek.note != "":
+		lines = append(lines, "  "+dimStyle.render(d.peek.note))
 	case d.peek.err != "":
 		lines = append(lines, "  "+dimStyle.render(d.peek.err))
 	default:
@@ -667,6 +664,21 @@ func (m *dashboardModel) peekPanel(n int) []string {
 			lines = append(lines, "  "+peekLine(line, m.width-2))
 		}
 	}
+	return m.panel(n, d.peek.title, lines)
+}
+
+// A panel under the list in n lines: a dim rule naming it, then its lines,
+// as many as fit.
+func (m *dashboardModel) panel(n int, title string, body []string) []string {
+	if n <= 0 {
+		return nil
+	}
+	rule := ruleStyle.render(strings.Repeat("─", m.width))
+	if title != "" {
+		rule = ruleStyle.render("──") + dimStyle.render(" "+title+" ") +
+			ruleStyle.render(strings.Repeat("─", max(m.width-textWidth(title)-4, 0)))
+	}
+	lines := append([]string{rule}, body[:min(len(body), n-1)]...)
 	for len(lines) < n {
 		lines = append(lines, "")
 	}

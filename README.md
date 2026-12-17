@@ -45,12 +45,21 @@ empty editor to return to it. The list uses Pi’s session name when available.
 | `Ctrl-N` | Create a session by name: `name` (no worktree), `name@` or `name@base` (worktree) |
 | `Ctrl-O` | Open a shell in the worktree |
 | `Ctrl-R` | Rename the session: edit its name, then `Enter` |
-| `Ctrl-E` | Refresh the list, Git changes and pull requests now |
+| `Ctrl-E` | Show the open pull requests of the selected row's project (or the dashboard's); again to close |
+| `Ctrl-Y` | Refresh the list, Git changes and pull requests now |
 | `Ctrl-X`, then `y` and `Enter` | Stop Pi and keep the worktree and branch under Not running |
 | `Ctrl-D` | Remove a managed worktree and branch, or forget an unmanaged/manual session from pimux; confirm with `y`/`yes` (or the workspace name), then `Enter` |
 | `?` | Show all shortcuts |
 
 **Pressing `Ctrl-D` again forces removal** and can discard local changes and unmerged commits.
+
+`Ctrl-E` opens a panel under the list, where the peek shows, with the
+project's open pull requests (drafts included, from any author), newest first,
+as `gh pr list` in its main checkout reports them: number, title, and at the
+end the checks (`✓`, `✗`, `…`) and `draft` or the review state. While it is
+open, typing filters it by number and title, `up`/`down` select, `Enter` opens
+the pull request in the browser (`gh pr view --web`), `Ctrl-Y` reloads, and
+`Esc` clears the filter, then closes it. It needs an authenticated `gh`.
 
 Renaming changes both the Pi session name (as `/name` does) and the tmux session
 name; the branch, worktree and owner dashboard stay. Names follow the same rules

@@ -244,7 +244,8 @@ const (
 // workspaces (resume, shell, new, stop, remove, rename) queue and run one at a time
 // in the background; the rest run at once in the background: jump, and the
 // queries rows, scope, ask-stop, ask-remove, last (previous session),
-// autoname, details and version. Edit runs the editor on the task, in the
+// autoname, details, version, prs (a project's open pull requests) and
+// browse (one of them in the browser). Edit runs the editor on the task, in the
 // foreground, and pins saves the pins.
 type effect struct {
 	kind, target, scope string
@@ -259,7 +260,7 @@ type effect struct {
 	paths, fresh        []string    // details: workspaces to look at, main checkouts not to; rows: pinned workspaces
 	name                string      // what a queued action acts on, as the list named it then
 	log                 *transcript // a queued action's output
-	count               int         // peek: lines of history to capture
+	count               int         // peek: lines of history to capture; prs: its token; browse: the pull request
 }
 
 func (e effect) queued() bool {
@@ -418,10 +419,12 @@ type dashboard struct {
 	changes   map[string]changes // by workspace path
 	pulls     map[string]pulls   // by main checkout
 	detailing bool               // details are being fetched
-	reload    bool               // ctrl-e: fetch them again now
+	reload    bool               // refreshKey: fetch them again now
 
-	peek   peekView
-	hidden bool // no client showed the dashboard at the last discovery that asked
+	peek     peekView
+	prs      prView // the pull request panel, in the peek's place
+	prSerial int    // pull request fetches so far, to tell the newest
+	hidden   bool   // no client showed the dashboard at the last discovery that asked
 }
 
 // The peek panel, opened by → on an empty input: the bottom of
@@ -476,10 +479,11 @@ var dashboardKeys = [][2]string{
 	{"ctrl-d", "remove the workspace or manual session; again to force"},
 	{"ctrl-l", "remove every merged workspace that is not running"},
 	{"ctrl-p", "this project only, or all projects"},
+	{keyName(pullsKey), "pull requests of the row's project, or close them; enter opens one in the browser"},
 	{"ctrl-s", "by status or by directory; enter folds a group or directory"},
 	{"ctrl-t", "pin the session, or unpin it"},
 	{"ctrl-r", "rename the session: Pi and tmux"},
-	{"ctrl-e", "refresh"},
+	{keyName(refreshKey), "refresh"},
 	{"up/down", "select"},
 	{"right", "peek and reply to the selected agent from an empty input"},
 	{"esc", "close the peek, clear the input, leave a prompt, or go back"},
@@ -497,6 +501,7 @@ var actionVerbs = map[string][3]string{
 	"send":   {"send to", "sent to", "sending to"},
 	"remove": {"remove", "removed", "removing"},
 	"rename": {"rename", "renamed", "renaming"},
+	"browse": {"open", "opened", "opening"},
 }
 
 // How dashboard_term.go colours a line above the input.
@@ -816,6 +821,9 @@ func (d *dashboard) newSessions() string {
 
 // What the input line edits: a prompt's answer, the search, or the input.
 func (d *dashboard) field() string {
+	if d.prs.open && d.prompt == noPrompt {
+		return d.prs.filter
+	}
 	if d.mode == searchMode && d.prompt == noPrompt {
 		return d.filter
 	}
@@ -835,6 +843,13 @@ func (d *dashboard) clampCursor() {
 // changes gives way to its first match, where the selection is hidden.
 func (d *dashboard) editField(k key) {
 	d.clampCursor()
+	if d.prs.open && d.prompt == noPrompt {
+		filter := d.prs.filter
+		if d.prs.filter, d.cursor = edit(d.prs.filter, d.cursor, k); d.prs.filter != filter {
+			d.prs.index, d.prs.offset = 0, 0
+		}
+		return
+	}
 	if d.mode == searchMode && d.prompt == noPrompt {
 		filter := d.filter
 		if d.filter, d.cursor = edit(d.filter, d.cursor, k); d.filter != filter {
@@ -851,6 +866,8 @@ func (d *dashboard) inputCursor() int {
 	d.clampCursor()
 	switch {
 	case d.prompt != noPrompt:
+	case d.prs.open:
+		return d.cursor
 	case d.mode == searchMode:
 		return 1 + d.cursor
 	case d.mode == nameMode:
@@ -871,6 +888,10 @@ func (d *dashboard) inputLine() (text, ghost string) {
 		return "", removeHint + " all listed workspaces"
 	case d.prompt != noPrompt:
 		return d.input, ""
+	case d.prs.open && d.prs.filter == "":
+		return "", "filter pull requests"
+	case d.prs.open:
+		return d.prs.filter, ""
 	case d.mode == searchMode && d.filter == "":
 		return "/", "search"
 	case d.mode == searchMode:
@@ -914,6 +935,10 @@ func (d *dashboard) hint() string {
 	switch {
 	case d.notice != "":
 		return d.notice
+	case d.prs.open && d.prs.filter != "":
+		return "enter open in browser · esc clear · " + keyName(refreshKey) + " reload"
+	case d.prs.open:
+		return "enter open in browser · esc back · " + keyName(refreshKey) + " reload"
 	case d.pending != nil:
 		return "checking… · esc cancel"
 	case d.mode == nameMode && d.input != "":
@@ -1302,6 +1327,25 @@ func (d *dashboard) update(msg any) effect {
 		d.statusUntil = time.Now().Add(4 * time.Second)
 	case versionResult:
 		d.version = string(msg)
+	case prsResult:
+		// Only the panel's newest fetch counts, not one for a panel since closed.
+		if !d.prs.open || msg.token != d.prs.token {
+			break
+		}
+		d.prs.loading, d.prs.fetched, d.prs.err = false, true, ""
+		if msg.err != nil {
+			d.prs.err = msg.err.Error()
+			break
+		}
+		d.prs.list = msg.list
+		d.prs.clamp()
+	case browseResult:
+		if msg.err != nil {
+			d.fail(effect{kind: "browse", name: fmt.Sprintf("#%d", msg.number)}, msg.err, "")
+			break
+		}
+		d.status = fmt.Sprintf("✓ opened #%d in the browser", msg.number)
+		d.statusUntil = time.Now().Add(4 * time.Second)
 	case editResult:
 		d.input, d.cursor = msg.text, len(msg.text)
 		if msg.err != nil {
@@ -1512,6 +1556,9 @@ func (d *dashboard) key(k key) effect {
 		d.open(quitPrompt)
 		return effect{}
 	}
+	if d.prompt == noPrompt && d.prs.open {
+		return d.prKey(k)
+	}
 	if d.prompt == noPrompt {
 		return d.listKey(k)
 	}
@@ -1560,7 +1607,8 @@ func (d *dashboard) key(k key) effect {
 // in the editor. Ctrl-s groups the list by status or by directory, and
 // ctrl-t pins the selected session first in both. Ctrl-l removes every
 // finished workspace, after one prompt. Ctrl-r renames the selected
-// session, and ctrl-e refreshes the list and its details.
+// session, refreshKey refreshes the list and its details, and pullsKey
+// opens the pull request panel.
 func (d *dashboard) listKey(k key) effect {
 	r, selected := d.current()
 	switch k.name {
@@ -1569,6 +1617,7 @@ func (d *dashboard) listKey(k key) effect {
 		// has nothing to peek at. With text typed, it moves the cursor.
 		if d.input == "" && d.filter == "" {
 			if selected && !d.peek.open {
+				d.prs = prView{height: d.prs.height}
 				d.peek = peekView{open: true, height: d.peek.height, loading: d.peek.loading, due: true}
 			}
 			break
@@ -1694,6 +1743,8 @@ func (d *dashboard) listKey(k key) effect {
 		return effect{kind: "pins"}
 	case "ctrl+n":
 		d.setMode(nameMode)
+	case pullsKey:
+		return d.openPulls()
 	case "ctrl+p":
 		if d.scope == "" {
 			return effect{kind: "scope"}
@@ -1719,7 +1770,7 @@ func (d *dashboard) listKey(k key) effect {
 		}
 		d.open(renamePrompt)
 		d.renaming, d.input, d.cursor = r, r.Name, len(r.Name)
-	case "ctrl+e":
+	case refreshKey:
 		d.reload = true
 		return d.refresh(false)
 	case "up", "ctrl+k":
@@ -1763,7 +1814,7 @@ func (d *dashboard) setMode(mode inputMode) {
 
 // Line editing for the input, the search and the prompts, at the cursor, a
 // byte offset in s: ← → move by character, Ctrl-← → by word across lines,
-// Home or Ctrl-A and End to its line's start and end (Ctrl-E refreshes); Backspace
+// Home or Ctrl-A and End to its line's start and end (Ctrl-E opens pull requests); Backspace
 // and Delete take the character before and after it, Ctrl-W the word
 // before it, and Ctrl-U everything. Typed and pasted text goes in at the
 // cursor, pasted newlines staying, for a task.
@@ -1830,6 +1881,16 @@ func (a app) query(e effect) any {
 	case "version":
 		version, _ := a.output("pi", "--version")
 		return versionResult(version)
+	case "prs":
+		list, err := a.openPulls(e.target)
+		return prsResult{e.count, list, err}
+	case "browse":
+		a.dir = e.target
+		_, err := a.output("gh", "pr", "view", fmt.Sprint(e.count), "--web")
+		if err != nil {
+			err = ghError(err)
+		}
+		return browseResult{e.count, err}
 	case "scope":
 		main, err := a.mainWorktree(a.dir)
 		return scopeResult{main, err}

@@ -3337,12 +3337,12 @@ time.sleep(600)
     def until_refreshed(self, dashboard, predicate, message):
         """Waits for what a discovery shows. A new session's Pi may register
         after the discovery its creation brings, and with no client showing
-        the dashboard only Ctrl-E brings another."""
+        the dashboard only Ctrl-Y brings another."""
         def refreshed():
             if not predicate():
-                # A second Ctrl-E invalidates discovery in progress. Give the
+                # A second Ctrl-Y invalidates discovery in progress. Give the
                 # first one time to finish even under parallel test load.
-                self.keys(dashboard, "C-e")
+                self.keys(dashboard, "C-y")
                 time.sleep(0.5)
             return predicate()
         self.wait_until(refreshed, message)
@@ -3402,10 +3402,10 @@ time.sleep(600)
         self.assertIn("    Working\n      Agents at work\n\n    Completed\n      Finished turns wait here for you to review\n", screen)
         for text in ("Idle", "Not running"):
             self.assertNotIn(text, screen)
-        # Pi's settings are read again with the list, here on Ctrl-E since no
+        # Pi's settings are read again with the list, here on Ctrl-Y since no
         # client shows the dashboard to refresh it every second.
         settings.write_text('{"defaultThinkingLevel": "off"}')
-        self.keys(dashboard, "C-e")
+        self.keys(dashboard, "C-y")
         self.wait_until(lambda: "New sessions: thinking off · ~/repo with 'quotes'\n" in self.screen(dashboard),
                         "the header did not follow Pi's settings")
         self.keys(dashboard, "/", "zz")
@@ -3513,13 +3513,13 @@ time.sleep(600)
         self.assertEqual(calls[0], {"args": ["pr", "list", "--state", "all", "--limit", "100", "--json",
                                              "number,headRefName,headRefOid,state,isDraft,statusCheckRollup"],
                                     "cwd": str(self.repo)})
-        # Ctrl-E fetches pull requests again. A squash merge looks unmerged to
+        # Ctrl-Y fetches pull requests again. A squash merge looks unmerged to
         # Git, so the removal prompt says the pull request was merged.
         (self.root / "gh.json").write_text(json.dumps([
             {"number": 7, "headRefName": "task", "state": "MERGED", "isDraft": False, "statusCheckRollup": []}]))
-        self.keys(dashboard, "C-e")
+        self.keys(dashboard, "C-y")
         self.wait_until(lambda: self.row(dashboard, "❯ ▢ task  edit base.txt  ", "  +3 −1  ↑1  #7 merged", 80),
-                        "ctrl-e did not fetch the pull request")
+                        "ctrl-y did not fetch the pull request")
         self.keys(dashboard, "C-d")
         self.wait_until(lambda: "  ✓ PR #7 merged\n" in self.screen(dashboard), "removal prompt did not say it was merged")
 
@@ -3547,6 +3547,60 @@ time.sleep(600)
         time.sleep(1)
         self.assertNotIn("#", self.screen(dashboard))
         self.assertIn("? for shortcuts", self.screen(dashboard))
+
+    def test_dashboard_lists_open_pull_requests(self):
+        # Without gh.json the stub fails as gh does when not logged in.
+        dashboard = self.open_dashboard()
+        self.keys(dashboard, "C-e")
+        self.wait_until(lambda: "  gh is not authenticated: run gh auth login\n" in self.screen(dashboard),
+                        "the gh error did not show")
+        screen = self.screen(dashboard)
+        self.assertIn("── pull requests · repo with 'quotes' ─", screen)
+        self.assertIn("  enter open in browser · esc back · ctrl-y reload", screen)
+        # Ctrl-Y asks again; the panel lists them under the list, newest first.
+        (self.root / "gh.json").write_text(json.dumps([
+            {"number": 7, "title": "Fix auth token refresh", "isDraft": False, "reviewDecision": "APPROVED",
+             "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}], "url": "https://x/7"},
+            {"number": 12, "title": "Draft the docs", "isDraft": True, "reviewDecision": "REVIEW_REQUIRED",
+             "statusCheckRollup": [{"state": "FAILURE"}], "url": "https://x/12"}]))
+        self.keys(dashboard, "C-y")
+        self.wait_until(lambda: "── pull requests · repo with 'quotes' · 2 open ─" in self.screen(dashboard), "the list did not load")
+        self.assertTrue(self.row(dashboard, "❯ #12  Draft the docs", "✗ draft", 80), self.screen(dashboard))
+        self.assertTrue(self.row(dashboard, "#7   Fix auth token refresh", "✓ approved", 80), self.screen(dashboard))
+        list_call = {"args": ["pr", "list", "--state", "open", "--limit", "100", "--json",
+                              "number,title,isDraft,reviewDecision,statusCheckRollup,url"], "cwd": str(self.repo)}
+        calls = [json.loads(line) for line in (self.root / "gh.log").read_text().splitlines()]
+        self.assertIn(list_call, calls)
+        # Typing filters; Enter opens the selected one in the browser, in the project.
+        self.keys(dashboard, "auth")
+        self.wait_until(lambda: "· 1 of 2 open" in self.screen(dashboard), "the filter did not apply")
+        self.keys(dashboard, "Enter")
+        self.wait_until(lambda: "✓ opened #7 in the browser" in self.screen(dashboard), "enter did not open the browser")
+        calls = [json.loads(line) for line in (self.root / "gh.log").read_text().splitlines()]
+        self.assertIn({"args": ["pr", "view", "7", "--web"], "cwd": str(self.repo)}, calls)
+        # Esc clears the filter, then closes the panel; Ctrl-E toggles it too.
+        self.keys(dashboard, "Escape")
+        self.wait_until(lambda: "· 2 open" in self.screen(dashboard), "esc did not clear the filter")
+        self.keys(dashboard, "Escape")
+        self.wait_until(lambda: "pull requests" not in self.screen(dashboard), "esc did not close the panel")
+        self.keys(dashboard, "C-e")
+        self.wait_until(lambda: "· 2 open" in self.screen(dashboard), "ctrl-e did not open the panel")
+        self.keys(dashboard, "C-e")
+        self.wait_until(lambda: "pull requests" not in self.screen(dashboard), "ctrl-e did not close the panel")
+
+    def test_dashboard_pull_requests_without_gh(self):
+        # Neither the dashboard's PATH nor tmux's has gh: only the stubs, Git and Python.
+        (self.bin / "gh").unlink()
+        tools = self.root / "tools"
+        tools.mkdir()
+        for tool in ("git", "python3"):
+            (tools / tool).symlink_to(shutil.which(tool))
+        path = f"{self.bin}:{tools}"
+        self.tmux("set-environment", "-g", "PATH", path)
+        dashboard = self.open_dashboard(PATH=path)
+        self.keys(dashboard, "C-e")
+        self.wait_until(lambda: "  gh not found: install the GitHub CLI to list pull requests\n" in self.screen(dashboard),
+                        "the missing gh did not show")
 
     def test_dashboard_stays_drawn_while_an_action_runs(self):
         # A slow setup hook: the action runs in the background, under the list.
@@ -4216,7 +4270,7 @@ while data := os.read(0, 4096):
         self.wait_until(lambda: "✓ removed 01a27fb1" in self.screen(dashboard), "manual session not removed")
         self.assertEqual(self.registered(), {})
         self.assertEqual(self.listed_ids(), [])
-        self.keys(dashboard, "C-e")
+        self.keys(dashboard, "C-y")
         self.wait_until(lambda: json.loads(pins.read_text()) == [], "stale per-ID pin not cleared")
         self.assertEqual(self.registered(), {})
         self.assertEqual(marker.read_text(), "keep my work")
