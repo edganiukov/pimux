@@ -1,6 +1,7 @@
 package pimux
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -143,5 +144,30 @@ func TestNameFlag(t *testing.T) {
 		if _, err := a.dispatch(args); err == nil {
 			t.Errorf("dispatch(%q) succeeded", args)
 		}
+	}
+}
+
+func TestDashboardEntriesHelpers(t *testing.T) {
+	for _, tc := range []struct {
+		entry dashboardEntry
+		want  string
+	}{
+		{dashboardEntry{}, "pimux"},
+		{dashboardEntry{blocked: 1}, "pimux                1 blocked"},
+		{dashboardEntry{blocked: 1, working: 2}, "pimux                1 blocked · 2 working"},
+		{dashboardEntry{name: "mono", working: 1}, "mono@pimux           1 working"},
+		{dashboardEntry{name: "foo"}, "foo@pimux"},
+	} {
+		if got := tc.entry.label(); got != tc.want {
+			t.Errorf("%+v.label() = %q, want %q", tc.entry, got, tc.want)
+		}
+	}
+	var out bytes.Buffer
+	a := &app{out: &out}
+	if err := a.pickFrom(nil); err != nil {
+		t.Fatalf("pickFrom(nil) = %v", err)
+	}
+	if got := out.String(); got != "pimux: no running dashboards\n" {
+		t.Fatalf("pickFrom(nil) output = %q", got)
 	}
 }

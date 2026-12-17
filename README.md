@@ -102,10 +102,11 @@ lists only the sessions created from it (or with `pimux --name foo new …`).
 The plain dashboard lists everything and tags those sessions with `@foo`, as
 does prefix + a. The owner survives stopping, resuming and tmux restarts.
 
-**prefix + <-** from a session opens the dashboard that owns it. From any
-other pane it opens the plain dashboard, or a picker while named dashboards
-run. Inside a dashboard it opens the picker, to switch to another;
-`pimux dashboards` opens it too.
+**prefix + <-** opens the dashboard that owns the session. From a pane without
+an owner, it opens the sole running dashboard, starts the plain one if none
+are running, or shows a picker if several are running. Inside a dashboard,
+it always opens the picker. `pimux dashboards` opens the same picker or
+reports that no dashboards are running.
 
 ## Setup and updates
 
