@@ -261,6 +261,7 @@ type effect struct {
 	name                string      // what a queued action acts on, as the list named it then
 	log                 *transcript // a queued action's output
 	count               int         // peek: lines of history to capture; prs: its token; browse: the pull request
+	pulls               prTarget    // prs: what to list
 }
 
 func (e effect) queued() bool {
@@ -479,7 +480,7 @@ var dashboardKeys = [][2]string{
 	{"ctrl-d", "remove the workspace or manual session; again to force"},
 	{"ctrl-l", "remove every merged workspace that is not running"},
 	{"ctrl-p", "this project only, or all projects"},
-	{keyName(pullsKey), "pull requests of the row's project, or close them; enter opens one in the browser"},
+	{keyName(pullsKey), "pull requests of the worktree's branch, else the project's open ones; again to close"},
 	{"ctrl-s", "by status or by directory; enter folds a group or directory"},
 	{"ctrl-t", "pin the session, or unpin it"},
 	{"ctrl-r", "rename the session: Pi and tmux"},
@@ -1332,6 +1333,8 @@ func (d *dashboard) update(msg any) effect {
 		if !d.prs.open || msg.token != d.prs.token {
 			break
 		}
+		// A worktree's branch, once found, stays for reloads.
+		d.prs.prTarget = msg.target
 		d.prs.loading, d.prs.fetched, d.prs.err = false, true, ""
 		if msg.err != nil {
 			d.prs.err = msg.err.Error()
@@ -1882,8 +1885,8 @@ func (a app) query(e effect) any {
 		version, _ := a.output("pi", "--version")
 		return versionResult(version)
 	case "prs":
-		list, err := a.openPulls(e.target)
-		return prsResult{e.count, list, err}
+		target, list, err := a.openPulls(e.pulls)
+		return prsResult{e.count, target, list, err}
 	case "browse":
 		a.dir = e.target
 		_, err := a.output("gh", "pr", "view", fmt.Sprint(e.count), "--web")

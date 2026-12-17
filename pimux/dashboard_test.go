@@ -419,7 +419,7 @@ func TestDashboardKeys(t *testing.T) {
 		{[]string{"down", "down", "down"}, "ctrl+d", effect{kind: "ask-remove", target: "%2", request: &promptRequest{key: "ctrl+d", target: "%2"}}},
 		{nil, "ctrl+p", effect{kind: "scope"}},
 		{nil, "ctrl+y", effect{kind: "rows"}},
-		{nil, "ctrl+e", effect{kind: "prs", target: "/src/api", count: 1}},
+		{nil, "ctrl+e", effect{kind: "prs", count: 1, pulls: prTarget{dir: "/src/api"}}},
 		{nil, "ctrl+r", effect{}},
 		{nil, "esc", effect{kind: "last"}},
 		{nil, "ctrl+c", effect{kind: "quit"}},

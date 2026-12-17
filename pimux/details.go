@@ -86,10 +86,7 @@ func (a app) details(paths, fresh []string) detailsResult {
 		c := changes{at: now}
 		if main, err := a.mainWorktree(path); err == nil {
 			c.main = main
-			// The main checkout's own branch has no pull request of its own.
-			if top, _ := a.git(path, "rev-parse", "--show-toplevel"); top != main {
-				c.branch, _ = a.git(path, "symbolic-ref", "--quiet", "--short", "HEAD")
-			}
+			c.branch = a.worktreeBranch(path, main)
 			c.tip, _ = a.git(path, "rev-parse", "HEAD")
 			head, _ := a.git(main, "rev-parse", "HEAD")
 			if base, err := a.git(path, "merge-base", "HEAD", head); err == nil {
@@ -111,6 +108,17 @@ func (a app) details(paths, fresh []string) detailsResult {
 		r.pulls[c.main] = pulls{parsePulls(list), now}
 	}
 	return r
+}
+
+// The branch a linked worktree has checked out, or "" for its main
+// checkout, whose own branch has no pull request of its own, or a detached
+// HEAD.
+func (a app) worktreeBranch(path, main string) string {
+	if top, _ := a.git(path, "rev-parse", "--show-toplevel"); top == main {
+		return ""
+	}
+	branch, _ := a.git(path, "symbolic-ref", "--quiet", "--short", "HEAD")
+	return branch
 }
 
 // Lines added and deleted, and files changed, from git diff --numstat.

@@ -3567,7 +3567,7 @@ time.sleep(600)
         self.wait_until(lambda: "── pull requests · repo with 'quotes' · 2 open ─" in self.screen(dashboard), "the list did not load")
         self.assertTrue(self.row(dashboard, "❯ #12  Draft the docs", "✗ draft", 80), self.screen(dashboard))
         self.assertTrue(self.row(dashboard, "#7   Fix auth token refresh", "✓ approved", 80), self.screen(dashboard))
-        list_call = {"args": ["pr", "list", "--state", "open", "--limit", "100", "--json",
+        list_call = {"args": ["pr", "list", "--state", "open", "--limit", "32", "--json",
                               "number,title,isDraft,reviewDecision,statusCheckRollup,url"], "cwd": str(self.repo)}
         calls = [json.loads(line) for line in (self.root / "gh.log").read_text().splitlines()]
         self.assertIn(list_call, calls)
@@ -3587,6 +3587,46 @@ time.sleep(600)
         self.wait_until(lambda: "· 2 open" in self.screen(dashboard), "ctrl-e did not open the panel")
         self.keys(dashboard, "C-e")
         self.wait_until(lambda: "pull requests" not in self.screen(dashboard), "ctrl-e did not close the panel")
+
+    def test_dashboard_pull_requests_follow_the_selected_worktree(self):
+        # A worktree on branch task, and a session in the main checkout.
+        self.create_task()
+        (self.root / "pi.json").unlink()
+        result = self.run_script("pimux-new.sh", "notes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_for_pi()
+        (self.root / "gh.json").write_text(json.dumps([
+            {"number": 3, "title": "Task work", "state": "MERGED", "isDraft": False, "reviewDecision": "",
+             "statusCheckRollup": [], "url": "https://x/3"}]))
+        dashboard = self.open_dashboard()
+        self.until_refreshed(dashboard, lambda: "▢ task" in self.screen(dashboard) and "▢ notes" in self.screen(dashboard),
+                             "the sessions did not show")
+        fields = "number,title,state,isDraft,reviewDecision,statusCheckRollup,url"
+        branch_call = {"args": ["pr", "list", "--head", "task", "--state", "all", "--limit", "32", "--json", fields],
+                       "cwd": str(self.repo)}
+        open_call = {"args": ["pr", "list", "--state", "open", "--limit", "32", "--json",
+                              "number,title,isDraft,reviewDecision,statusCheckRollup,url"], "cwd": str(self.repo)}
+
+        def calls():
+            return [json.loads(line) for line in (self.root / "gh.log").read_text().splitlines()]
+        # The worktree's row: its branch's pull requests, whatever their state.
+        self.keys(dashboard, "/", "task")
+        self.wait_until(lambda: "❯ ▢ task" in self.screen(dashboard), "the search did not select task")
+        self.keys(dashboard, "C-e")
+        self.wait_until(lambda: "── pull requests · repo with 'quotes' · task · 1 ─" in self.screen(dashboard),
+                        "the branch's pull requests did not load")
+        self.assertTrue(self.row(dashboard, "❯ #3  Task work", "merged", 80), self.screen(dashboard))
+        self.assertIn(branch_call, calls())
+        self.assertNotIn(open_call, calls())
+        # The main checkout's row: the project's open ones.
+        self.keys(dashboard, "Escape")
+        self.wait_until(lambda: "pull requests" not in self.screen(dashboard), "esc did not close the panel")
+        self.keys(dashboard, "C-u", "notes")
+        self.wait_until(lambda: "❯ ▢ notes" in self.screen(dashboard), "the search did not select notes")
+        self.keys(dashboard, "C-e")
+        self.wait_until(lambda: "── pull requests · repo with 'quotes' · 1 open ─" in self.screen(dashboard),
+                        "the project's pull requests did not load")
+        self.assertIn(open_call, calls())
 
     def test_dashboard_pull_requests_without_gh(self):
         # Neither the dashboard's PATH nor tmux's has gh: only the stubs, Git and Python.

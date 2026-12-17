@@ -1,6 +1,7 @@
 package pimux
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,24 +22,35 @@ const (
 // A key as the help and hints name it.
 func keyName(k string) string { return strings.ReplaceAll(k, "+", "-") }
 
-// The pull request panel, opened by pullsKey: a project's open pull requests,
-// from gh, in the peek panel's place under the list. While it is open the
-// input line filters it, up and down move in it and enter opens the
-// selected one in the browser.
+// The pull request panel, opened by pullsKey: from gh, in the peek panel's
+// place under the list, a worktree's branch's pull requests, whatever their
+// state, or else a project's open ones. While it is open the input line
+// filters it, up and down move in it and enter opens the selected one in
+// the browser.
 
-// An open pull request, as the panel lists it.
+// A pull request, as the panel lists it.
 type openPull struct {
 	number int
 	title  string
+	state  string // OPEN, MERGED or CLOSED; "" when only open ones were asked for
 	draft  bool
 	review string // approved, changes requested, review required, or ""
 	checks string // ✓, ✗ or …, or "" without checks
 	url    string
 }
 
+// What the panel lists, fixed when it opens: a project's open pull
+// requests, or with a branch, that branch's. A worktree whose branch the
+// details have not told yet has its path, for the first fetch to find it.
+type prTarget struct {
+	dir    string // the project's main checkout, where gh runs
+	path   string // the worktree, until its branch is known
+	branch string
+}
+
 type prView struct {
-	open    bool
-	dir     string // the project's main checkout, where gh runs, fixed while open
+	open bool
+	prTarget
 	name    string // the project's, for the rule
 	token   int    // the fetch whose answer is wanted
 	loading bool
@@ -51,11 +63,13 @@ type prView struct {
 	height  int // the panel's lines for the list, as last drawn
 }
 
-// The question gh's pull request list answers, and its answer.
+// The question gh's pull request list answers, and its answer, with the
+// target as the fetch settled it.
 type prsResult struct {
-	token int
-	list  []openPull
-	err   error
+	token  int
+	target prTarget
+	list   []openPull
+	err    error
 }
 
 // What gh pr view --web did.
@@ -70,11 +84,12 @@ var reviewStates = map[string]string{
 	"REVIEW_REQUIRED":   "review required",
 }
 
-// Open pull requests, newest first, from gh pr list --json.
+// Pull requests, newest first, from gh pr list --json.
 func parseOpenPulls(text string) ([]openPull, error) {
 	var list []struct {
 		Number            int
 		Title             string
+		State             string
 		IsDraft           bool
 		ReviewDecision    string
 		StatusCheckRollup []check
@@ -85,22 +100,36 @@ func parseOpenPulls(text string) ([]openPull, error) {
 	}
 	var pulls []openPull
 	for _, p := range list {
-		pulls = append(pulls, openPull{p.Number, strings.Join(strings.Fields(p.Title), " "), p.IsDraft,
+		pulls = append(pulls, openPull{p.Number, strings.Join(strings.Fields(p.Title), " "), p.State, p.IsDraft,
 			reviewStates[p.ReviewDecision], rollup(p.StatusCheckRollup), p.URL})
 	}
 	slices.SortStableFunc(pulls, func(a, b openPull) int { return b.number - a.number })
 	return pulls, nil
 }
 
-// Lists a project's open pull requests with gh, in its directory.
-func (a app) openPulls(dir string) ([]openPull, error) {
-	a.dir = dir
-	text, err := a.output("gh", "pr", "list", "--state", "open", "--limit", "100",
-		"--json", "number,title,isDraft,reviewDecision,statusCheckRollup,url")
-	if err != nil {
-		return nil, ghError(err)
+// The most pull requests the panel lists: gh returns the newest.
+const pullsLimit = 32
+
+// Lists a target's pull requests with gh, in its project's directory: a
+// branch's in every state, else the project's open ones. A worktree's
+// branch is found first; without one, it is the project's.
+func (a app) openPulls(t prTarget) (prTarget, []openPull, error) {
+	if t.path != "" {
+		t.branch, t.path = a.worktreeBranch(t.path, t.dir), ""
 	}
-	return parseOpenPulls(text)
+	a.dir = t.dir
+	args := []string{"pr", "list", "--state", "open", "--limit", strconv.Itoa(pullsLimit),
+		"--json", "number,title,isDraft,reviewDecision,statusCheckRollup,url"}
+	if t.branch != "" {
+		args = []string{"pr", "list", "--head", t.branch, "--state", "all", "--limit", strconv.Itoa(pullsLimit),
+			"--json", "number,title,state,isDraft,reviewDecision,statusCheckRollup,url"}
+	}
+	text, err := a.output("gh", args...)
+	if err != nil {
+		return t, nil, ghError(err)
+	}
+	list, err := parseOpenPulls(text)
+	return t, list, err
 }
 
 // gh's failure in one line: missing, not logged in, not a GitHub
@@ -120,9 +149,15 @@ func ghError(err error) error {
 	return errors.New(line)
 }
 
-// What a pull request's line says at its end: its checks, then draft or its
-// review state, coloured.
+// What a pull request's line says at its end: merged or closed, else its
+// checks, then draft or its review state, coloured.
 func (p openPull) status() []note {
+	switch p.state {
+	case "MERGED":
+		return []note{{mergedTone, "merged"}}
+	case "CLOSED":
+		return []note{{detailTone, "closed"}}
+	}
 	var notes []note
 	if tone, ok := map[string]tone{"✓": okTone, "✗": dangerTone, "…": cautionTone}[p.checks]; ok {
 		notes = append(notes, note{tone, p.checks})
@@ -182,26 +217,37 @@ func (v *prView) clamp() {
 	v.index = min(max(v.index, 0), max(len(v.matches())-1, 0))
 }
 
-// Opens the panel on a project: the selected row's, or a selected
-// directory heading's, else the dashboard's. It closes the peek.
+// Opens the panel. On a worktree's row, live or stopped, its branch's pull
+// requests, the branch as the details found it, else as the first fetch
+// finds it; on any other row its project's open ones, as on a directory
+// heading, and with nothing selected the dashboard's. It closes the peek.
 func (d *dashboard) openPulls() effect {
-	dir := d.a.dir
-	if r, ok := d.current(); ok && r.Root != "" {
-		dir = r.Root
+	t := prTarget{dir: d.a.dir}
+	if r, ok := d.current(); ok {
+		t.dir = cmp.Or(r.Root, t.dir)
+		// A session's own row, a new session's and the main checkout's have
+		// no branch of their own.
+		if r.Path != "" && r.Path != r.Root && !strings.HasPrefix(r.ID, "$") && !strings.HasPrefix(r.ID, "new:") {
+			if c, known := d.changes[r.Path]; known && c.main != "" {
+				t.branch = c.branch
+			} else {
+				t.path = r.Path
+			}
+		}
 	} else if root, ok := strings.CutPrefix(d.selected, "dir:"); ok && root != "" {
-		dir = root
+		t.dir = root
 	}
 	d.peek.open, d.help = false, false
-	d.prs = prView{open: true, dir: dir, name: tildeBase(dir), height: d.prs.height}
+	d.prs = prView{open: true, prTarget: t, name: tildeBase(t.dir), height: d.prs.height}
 	d.cursor = 0
 	return d.fetchPulls()
 }
 
-// Asks gh again; only the newest answer counts.
+// Asks gh again, for the same target; only the newest answer counts.
 func (d *dashboard) fetchPulls() effect {
 	d.prSerial++
 	d.prs.token, d.prs.loading = d.prSerial, true
-	return effect{kind: "prs", target: d.prs.dir, count: d.prSerial}
+	return effect{kind: "prs", count: d.prSerial, pulls: d.prs.prTarget}
 }
 
 // The project's name, for the panel's rule.
@@ -255,15 +301,19 @@ func (d *dashboard) closePulls() {
 	d.cursor = len(d.field())
 }
 
-// The rule's title: the project, and how many pull requests it has open,
-// or how many of them the filter matches.
+// The rule's title: the project, and the branch if any, and how many pull
+// requests it has (open, for a project), or how many of them the filter
+// matches.
 func (v *prView) title() string {
-	title := "pull requests · " + v.name
+	title, open := "pull requests · "+v.name, " open"
+	if v.branch != "" {
+		title, open = title+" · "+v.branch, ""
+	}
 	switch {
 	case v.fetched && v.err == "" && v.filter != "":
-		title += fmt.Sprintf(" · %d of %d open", len(v.matches()), len(v.list))
+		title += fmt.Sprintf(" · %d of %d%s", len(v.matches()), len(v.list), open)
 	case v.fetched && v.err == "":
-		title += fmt.Sprintf(" · %d open", len(v.list))
+		title += fmt.Sprintf(" · %d%s", len(v.list), open)
 	}
 	if v.loading && v.fetched {
 		title += " · loading…"
@@ -280,6 +330,8 @@ func (v *prView) lines(n, width int) []string {
 		return []string{"  " + errorStyle.render(cut(v.err, width-2))}
 	case !v.fetched:
 		return []string{"  " + dimStyle.render("loading…")}
+	case len(v.list) == 0 && v.branch != "":
+		return []string{"  " + dimStyle.render(cut("no pull requests for "+v.branch, width-2))}
 	case len(v.list) == 0:
 		return []string{"  " + dimStyle.render("no open pull requests")}
 	}

@@ -101,14 +101,14 @@ func pullsDashboard(t *testing.T) (*dashboard, effect) {
 	d := loadedDashboard()
 	d.a.dir = "/home/me/repo"
 	e := press(d, "ctrl+e")
-	d.update(prsResult{token: e.count, list: testPulls(t)})
+	d.update(prsResult{token: e.count, target: e.pulls, list: testPulls(t)})
 	return d, e
 }
 
 func TestDashboardPullRequestPanel(t *testing.T) {
 	// The selected row's project.
 	d, e := pullsDashboard(t)
-	if !reflect.DeepEqual(e, effect{kind: "prs", target: "/src/api", count: 1}) || !d.prs.open {
+	if !reflect.DeepEqual(e, effect{kind: "prs", count: 1, pulls: prTarget{dir: "/src/api"}}) || !d.prs.open {
 		t.Fatalf("ctrl-e = %+v", e)
 	}
 	// Up and down move in it, not the list; enter opens the selected one.
@@ -166,14 +166,14 @@ func TestDashboardPullRequestPanel(t *testing.T) {
 	press(d, "enter") // nothing
 	d.setMode(promptMode)
 	d.selected = ""
-	if e := press(d, "ctrl+e"); e.target != "/home/me/repo" || d.prs.title() != "pull requests · repo" {
+	if e := press(d, "ctrl+e"); e.pulls != (prTarget{dir: "/home/me/repo"}) || d.prs.title() != "pull requests · repo" {
 		t.Fatalf("no row = %+v", e)
 	}
 	// By directory, a directory heading's project.
 	d = loadedDashboard()
 	press(d, "ctrl+s")
 	d.selected = "dir:/src/site"
-	if e := press(d, "ctrl+e"); e.target != "/src/site" {
+	if e := press(d, "ctrl+e"); e.pulls != (prTarget{dir: "/src/site"}) {
 		t.Fatalf("heading = %+v", e)
 	}
 }
@@ -185,11 +185,11 @@ func TestDashboardPullRequestFetches(t *testing.T) {
 	if reload.kind != "prs" || reload.count != first.count+1 || !d.prs.loading || !strings.HasSuffix(d.prs.title(), "· loading…") {
 		t.Fatalf("ctrl-y reload = %+v, %q", reload, d.prs.title())
 	}
-	d.update(prsResult{token: first.count})
+	d.update(prsResult{token: first.count, target: first.pulls})
 	if len(d.prs.list) != 6 || !d.prs.loading {
 		t.Fatal("a stale answer replaced the list")
 	}
-	d.update(prsResult{token: reload.count, err: errors.New("gh is not authenticated: run gh auth login")})
+	d.update(prsResult{token: reload.count, target: reload.pulls, err: errors.New("gh is not authenticated: run gh auth login")})
 	if d.prs.err == "" || d.prs.loading {
 		t.Fatal("the error did not show")
 	}
@@ -197,14 +197,14 @@ func TestDashboardPullRequestFetches(t *testing.T) {
 	press(d, "esc")
 	d.selected = "%2"
 	other := press(d, "ctrl+e")
-	if other.target != "/src/site" || d.prs.fetched {
+	if other.pulls != (prTarget{dir: "/src/site"}) || d.prs.fetched {
 		t.Fatalf("reopened = %+v", other)
 	}
-	d.update(prsResult{token: reload.count, list: testPulls(t)})
+	d.update(prsResult{token: reload.count, target: reload.pulls, list: testPulls(t)})
 	if d.prs.fetched {
 		t.Fatal("an answer for the closed panel counted")
 	}
-	d.update(prsResult{token: other.count})
+	d.update(prsResult{token: other.count, target: other.pulls})
 	if !d.prs.fetched || len(d.prs.list) != 0 {
 		t.Fatal("the empty list did not count")
 	}
@@ -257,7 +257,7 @@ func TestDashboardViewPullRequests(t *testing.T) {
 		plain[len(plain)-3] != "❯ filter pull requests" {
 		t.Fatalf("loading:\n%s", strings.Join(plain, "\n"))
 	}
-	m.d.update(prsResult{token: e.count, list: testPulls(t)})
+	m.d.update(prsResult{token: e.count, target: e.pulls, list: testPulls(t)})
 	_, plain, _ = viewLines(t, m)
 	want := []string{"── pull requests · api · 6 open " + strings.Repeat("─", 28),
 		flush("  ❯ #123  Fix auth token refresh", "✓ approved", 60),
@@ -281,12 +281,12 @@ func TestDashboardViewPullRequests(t *testing.T) {
 		t.Fatalf("no matches:\n%s", strings.Join(plain, "\n"))
 	}
 	press(&m.d, "ctrl+y")
-	m.d.update(prsResult{token: m.d.prs.token, err: errors.New("not a GitHub repository")})
+	m.d.update(prsResult{token: m.d.prs.token, target: m.d.prs.prTarget, err: errors.New("not a GitHub repository")})
 	if _, plain, _ = viewLines(t, m); plain[17] != "  not a GitHub repository" {
 		t.Fatalf("error:\n%s", strings.Join(plain, "\n"))
 	}
 	press(&m.d, "ctrl+y")
-	m.d.update(prsResult{token: m.d.prs.token})
+	m.d.update(prsResult{token: m.d.prs.token, target: m.d.prs.prTarget})
 	press(&m.d, "esc")
 	if _, plain, _ = viewLines(t, m); plain[17] != "  no open pull requests" || plain[16] != "── pull requests · api · 0 open "+strings.Repeat("─", 28) {
 		t.Fatalf("empty:\n%s", strings.Join(plain, "\n"))
@@ -295,5 +295,96 @@ func TestDashboardViewPullRequests(t *testing.T) {
 	press(&m.d, "esc")
 	if _, plain, _ = viewLines(t, m); strings.Contains(strings.Join(plain, "\n"), "pull requests") {
 		t.Fatalf("closed:\n%s", strings.Join(plain, "\n"))
+	}
+}
+
+func TestDashboardPullRequestTargets(t *testing.T) {
+	rows := dashboardRows()
+	rows[0].Path = "/src/api/.worktrees/fix-auth" // a live worktree, its branch not known yet
+	rows[1].Path = "/src/site"                    // a session in the main checkout
+	rows[2].Path = "/repo/.worktrees/old"         // a stopped worktree, known from its details
+	rows[3].Path = "/repo/.worktrees/old"         // a shell-only session
+	details := map[string]changes{"/repo/.worktrees/old": {main: "/repo", branch: "old"},
+		"/src/site": {main: "/src/site"}}
+	for _, tc := range []struct {
+		selected string
+		want     prTarget
+	}{
+		{"%1", prTarget{dir: "/src/api", path: "/src/api/.worktrees/fix-auth"}},
+		{"%2", prTarget{dir: "/src/site"}},
+		{"/repo/.worktrees/old", prTarget{dir: "/repo", branch: "old"}},
+		{"$4", prTarget{dir: "/repo"}},
+		{"group:Working", prTarget{dir: "/home/me/repo"}},
+		{"", prTarget{dir: "/home/me/repo"}},
+	} {
+		d := &dashboard{a: app{dir: "/home/me/repo"}}
+		d.update(d.refresh(false))
+		d.update(rowsResult{rows: rows})
+		d.update(detailsResult{changes: details})
+		d.selected = tc.selected
+		if e := press(d, "ctrl+e"); e.pulls != tc.want {
+			t.Errorf("%q: %+v, want %+v", tc.selected, e.pulls, tc.want)
+		}
+	}
+	// A session in a subdirectory of the main checkout has no branch of its own.
+	d := &dashboard{}
+	d.update(d.refresh(false))
+	rows[1].Path = "/src/site/docs"
+	d.update(rowsResult{rows: rows})
+	d.update(detailsResult{changes: map[string]changes{"/src/site/docs": {main: "/src/site"}}})
+	d.selected = "%2"
+	if e := press(d, "ctrl+e"); e.pulls != (prTarget{dir: "/src/site"}) {
+		t.Errorf("subdirectory: %+v", e.pulls)
+	}
+}
+
+func TestDashboardBranchPullRequests(t *testing.T) {
+	d := loadedDashboard()
+	rows := dashboardRows()
+	rows[0].Path = "/src/api/.worktrees/fix-auth"
+	d.update(rowsResult{rows: rows})
+	e := press(d, "ctrl+e")
+	if d.prs.title() != "pull requests · api" {
+		t.Fatalf("loading: %q", d.prs.title())
+	}
+	// The first fetch finds the branch; reloads keep it, for the same target.
+	found := prTarget{dir: "/src/api", branch: "fix-auth"}
+	list, err := parseOpenPulls(`[{"number": 5, "title": "Old try", "state": "CLOSED"},
+		{"number": 8, "title": "Fix auth", "state": "MERGED", "statusCheckRollup": [{"state": "SUCCESS"}]},
+		{"number": 9, "title": "Fix auth again", "state": "OPEN", "isDraft": true}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.update(prsResult{token: e.count, target: found, list: list})
+	if d.prs.title() != "pull requests · api · fix-auth · 3" {
+		t.Fatalf("title %q", d.prs.title())
+	}
+	first := press(d, "ctrl+y")
+	if first.pulls != found {
+		t.Fatalf("reload %+v", first.pulls)
+	}
+	d.update(prsResult{token: first.count, target: found, list: list})
+	// Merged and closed say so in place of checks and review.
+	purple, dim := "\x1b[38;5;175m", "\x1b[38;5;245m"
+	got := d.prs.lines(10, 50)
+	want := []string{
+		"  \x1b[38;5;153m❯\x1b[m \x1b[38;5;153m#9\x1b[m  \x1b[38;5;249mFix auth again\x1b[m" + strings.Repeat(" ", 23) + dim + "draft\x1b[m",
+		"    #8  \x1b[38;5;249mFix auth\x1b[m" + strings.Repeat(" ", 28) + purple + "merged\x1b[m",
+		"    #5  \x1b[38;5;249mOld try\x1b[m" + strings.Repeat(" ", 29) + dim + "closed\x1b[m",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("lines\n%q\nwant\n%q", got, want)
+	}
+	typeText(d, "again")
+	if d.prs.title() != "pull requests · api · fix-auth · 1 of 3" {
+		t.Fatalf("filtered title %q", d.prs.title())
+	}
+	// None: the branch says so.
+	press(d, "esc")
+	reload := press(d, "ctrl+y")
+	d.update(prsResult{token: reload.count, target: found})
+	if lines := d.prs.lines(10, 50); len(lines) != 1 || sgr.ReplaceAllString(lines[0], "") != "  no pull requests for fix-auth" ||
+		d.prs.title() != "pull requests · api · fix-auth · 0" {
+		t.Fatalf("empty: %q, %q", lines, d.prs.title())
 	}
 }
